@@ -15,10 +15,16 @@ Typical use::
 The setup follows the reference implementation (92fa2a3 / v0.0.2-alpha) step by step,
 because the order of random draws decides the results of a seeded run:
 demand in node discovery order, then OD flows, then the path finder.
+
+Every random draw of a run uses NumPy's global generator. With a ``seed`` in the
+configuration, the Simulation seeds it before anything else, so the whole run is
+reproducible whatever demand patterns are used; without one, every run differs.
 """
 
 import logging
 from typing import Callable, Iterable, Optional
+
+import numpy as np
 
 from pednstream.ltm.network import Network, NetworkConfig
 from pednstream.ltm.od_manager import DemandGenerator, ODManager
@@ -48,6 +54,10 @@ class Simulation:
             logger (logging.Logger | None): logger for the demand generator and path finder.
         """
         self.config = simulation_config
+        if simulation_config.seed is not None:
+            # Seed before any random draw. Some demand patterns reseed again before their
+            # own draws (as the reference does); others (e.g. constant) never do.
+            np.random.seed(simulation_config.seed)
         self.logger = logging.getLogger("pednstream.simulation") if logger is None else logger
         self.time_step = 0  # last simulated time step
         self._observers: list[Callable] = []

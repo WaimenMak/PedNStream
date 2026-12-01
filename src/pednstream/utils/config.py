@@ -29,7 +29,7 @@ class SimulationConfig:
     simulation_steps: int
     unit_time: int
     assign_flows_type: str
-    seed: Optional[int]
+    seed: Optional[int] 
     path_finder: dict
     demand_params: dict  # Original YAML demand section for generating runtime demand
     od_flows: dict       # OD flows mapping (origin, destination) -> flow

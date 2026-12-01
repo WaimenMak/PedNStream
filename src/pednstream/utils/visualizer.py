@@ -6,16 +6,18 @@ import pandas as pd
 import os
 from tqdm import tqdm
 import numpy as np
-# from src.LTM.link import Separator
 from pednstream.ltm.link import Separator
 
 class NetworkVisualizer:
-    def __init__(self, simulation=None, simulation_dir=None, pos=None):
-        """
-        Initialize visualizer with either a simulation instance or saved simulation data
-        :param simulation: Simulation object (optional); its network is drawn
-        :param simulation_dir: Directory containing saved simulation data (optional)
-        :param pos: node positions; defaults to the network's configured positions, if any
+    """Class to visualize the network state at different time steps, either from a live simulation or from saved data."""
+    def __init__(self, simulation=None, simulation_dir=None, pos=None) -> None:
+        """Initialize visualizer with either a simulation instance or saved simulation data.
+        
+        Args:
+            simulation (Simulation, optional): A Simulation object containing the network and its state.
+            simulation_dir (str, optional): Path to a directory containing saved simulation data.
+            pos (dict, optional): A dictionary mapping node IDs to their positions (x, y). 
+        
         """
         self.simulation = simulation
         if simulation is not None:
@@ -52,16 +54,13 @@ class NetworkVisualizer:
             self.pos = nx.spring_layout(self.G, k=1, iterations=50, seed=42)
 
     def load_simulation_data(self, simulation_dir):
-        """Load saved simulation data"""
+        """Load saved simulation data."""
         # Load network parameters
         with open(os.path.join(simulation_dir, 'network_params.json'), 'r') as f:
             self.network_params = json.load(f)
         # Load od paths
         self.od_paths = self.network_params['od_paths']
-        # self.od_paths = {}
-        # for od_pair, paths in self.network_params['od_paths'].items():
-        #     self.od_paths[tuple(map(int, od_pair.split('-')))] = paths
-        
+
         # Load link data
         with open(os.path.join(simulation_dir, 'link_data.json'), 'r') as f:
             self.link_data = json.load(f)
@@ -77,12 +76,20 @@ class NetworkVisualizer:
 
     def _visualize_network_nx(self, time_step, edge_property='density', with_colorbar=False, 
                                set_title=True, figsize=(10, 8), style='classic', with_legend=True, vis_actions=False):
-        """
-        Visualize network state at a specific time step using networkx, for the small network
-        :param time_step: Time step to visualize
-        :param edge_property: Property to visualize ('density', 'flow', or 'speed')
-        :param style: 'classic' for original style, 'paper' for publication-ready style
-        :param with_legend: Whether to show the legend (default True)
+        """Visualize network state at a specific time step using networkx, for the small network.
+
+        Args:
+            time_step (int): The time step to visualize.
+            edge_property (str): The property to visualize on edges ('density', 'flow', 'speed', or 'num_pedestrians').
+            with_colorbar (bool): Whether to include a colorbar in the visualization.
+            set_title (bool): Whether to set a title for the plot.
+            figsize (tuple): Size of the figure.
+            style (str): Visualization style ('classic' or 'paper').
+            with_legend (bool): Whether to include a legend in the plot.
+            vis_actions (bool): Whether to visualize gate apertures and separators.
+        
+        Returns:
+            fig, ax: Matplotlib figure and axis objects.
         """
         if style == 'paper':
             return self._visualize_network_paper_style(time_step, edge_property, with_colorbar, set_title, figsize, with_legend)
@@ -266,15 +273,22 @@ class NetworkVisualizer:
     def _visualize_network_paper_style(self, time_step, edge_property='density', 
                                         with_colorbar=True, set_title=True, figsize=(12, 10),
                                         with_legend=True):
-        """
-        Publication-ready network visualization with realistic road-like styling.
+        """Publication-ready network visualization with realistic road-like styling.
+
+        Args:
+            time_step (int): The time step to visualize.
+            edge_property (str): The property to visualize on edges ('density', 'flow', 'speed', or 'num_pedestrians').
+            with_colorbar (bool): Whether to include a colorbar in the visualization.
+            set_title (bool): Whether to set a title for the plot.
+            figsize (tuple): Size of the figure.
+            with_legend (bool): Whether to include a legend in the plot.
+
         Features:
-        - Clean white background
-        - Road-like edges with borders and rounded caps
-        - Clear node labels with white background boxes
-        - Professional color scheme
-        - Parallel offset for bidirectional links
-        :param with_legend: Whether to show the legend (default True)
+            - Clean white background
+            - Road-like edges with borders and rounded caps
+            - Clear node labels with white background boxes
+            - Professional color scheme
+            - Parallel offset for bidirectional links  
         """
         from matplotlib.patches import FancyArrowPatch, Circle
         from matplotlib.colors import Normalize
@@ -509,10 +523,17 @@ class NetworkVisualizer:
     def visualize_network_state(self, time_step, edge_property='density', use_folium=False, 
                                  with_colorbar=True, set_title=True, figsize=(10, 8), style='classic',
                                  with_legend=True):
-        """
-        Visualize network state at a specific time step using either networkx or folium
-        :param style: 'classic' for original style, 'paper' for publication-ready style (matplotlib only)
-        :param with_legend: Whether to show the legend (default True, only applies to 'paper' style)
+        """Visualize network state at a specific time step using either networkx or folium.
+
+        Args:
+            time_step (int): The time step to visualize.
+            edge_property (str): The property to visualize on edges ('density', 'flow', 'speed', or 'num_pedestrians').
+            use_folium (bool): Whether to use folium for interactive map visualization (default False).
+            with_colorbar (bool): Whether to include a colorbar in the visualization (only applies to networkx).
+            set_title (bool): Whether to set a title for the plot (only applies to networkx).
+            figsize (tuple): Size of the figure (only applies to networkx).
+            style (str): Visualization style ('classic' or 'paper') for networkx visualization.
+            with_legend (bool): Whether to include a legend in the plot (only applies to networkx).
         """
         if not use_folium:
             # Original networkx visualization code
@@ -684,17 +705,23 @@ class NetworkVisualizer:
         return m
 
     def save_visualization(self, time_step, filename, edge_property='density'):
-        """Save the visualization to an HTML file"""
+        """Save the visualization to an HTML file."""
         m = self.visualize_network_state(time_step, edge_property, use_folium=True)
         m.save(filename)
 
     def animate_network(self, start_time=0, end_time=None, interval=50, figsize=(10, 8), 
                        edge_property='density', tag=False, vis_actions=False):
-        """
-        Create an animation of the network evolution
-        :param edge_property: Property to visualize ('density', 'flow', or 'speed')
-        :param tag: Boolean to control whether to show value labels on links
-        :param vis_actions: Boolean to control whether to visualize separators and gaters
+        """Create an animation of the network evolution.
+        
+        Args:
+            start_time (int): The starting time step for the animation.
+            end_time (int): The ending time step for the animation. If None, it will use the total simulation steps.
+            interval (int): Interval between frames in milliseconds.
+            figsize (tuple): Size of the figure.
+            edge_property (str): Property to visualize ('density', 'flow', or 'speed').
+            tag (bool): Boolean to control whether to show value labels on links.
+            vis_actions (bool): Boolean to control whether to visualize separators and gaters.
+        
         """
         if end_time is None:
             if self.from_saved:

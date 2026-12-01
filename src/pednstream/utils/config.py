@@ -6,6 +6,8 @@ from the normalized scenario parameters.
 """
 
 import csv
+import json
+import pickle
 import yaml
 import numpy as np
 from pathlib import Path
@@ -17,6 +19,9 @@ from dataclasses import dataclass, field
 # Expected filename of the adjacency matrix when
 # provided as a separate file.
 ADJ_MATRIX_FILENAME = "adj_matrix.npy"
+# Optional data files next to the YAML file.
+EDGE_DISTANCES_FILENAME = "edge_distances.pkl"  # {(i, j): length}, sets link lengths
+NODE_POSITIONS_FILENAME = "node_positions.json"  # {"node_id": [x, y]}, used for plots
 
 @dataclass
 class SimulationConfig:
@@ -67,6 +72,7 @@ class ScenarioParams:
     adjacency_matrix: np.ndarray | None = None
     od_flows: Optional[Mapping[tuple[int, int], float]] = None
     links: Optional[Mapping[tuple[int, int], Mapping[str, Any]]] = None
+    positions: Optional[Mapping[int, tuple[float, float]]] = None
 
     def od_flows_from_file(self, path:Path) -> None:
         """Load OD flows from a long-format CSV with columns: origin, destination, weight.
@@ -154,8 +160,53 @@ def fetch_data_files(path: str) -> Dict[str, Path]:
     return data_files
 
 
+def _read_edge_distances(path: Path) -> dict:
+    """Read {(i, j): length} from a pickle file."""
+    with open(path, "rb") as f:
+        distances = pickle.load(f)
+    if not isinstance(distances, dict):
+        raise InvalidConfigError(
+            f"{EDGE_DISTANCES_FILENAME} must contain a dict {{(i, j): length}}, got {type(distances).__name__}"
+        )
+    return distances
+
+
+def _with_edge_lengths(
+    link_overrides: dict, distances: dict, adjacency_matrix: np.ndarray
+) -> dict:
+    """Add a length to every link of the adjacency matrix that has a distance.
+
+    Each link gets the (i, j), i < j, distance (or (j, i) if only that one exists), for
+    both directions, as the original network generator did. Entries that are not links
+    of the adjacency matrix are ignored. A link listed in the YAML ``links`` section (in
+    either direction) keeps its key, and a length set there wins.
+    """
+    merged = {key: dict(value) for key, value in link_overrides.items()}
+    rows, cols = np.nonzero(np.triu(adjacency_matrix == 1, k=1))
+    for i, j in zip(rows.tolist(), cols.tolist()):
+        distance = distances.get((i, j), distances.get((j, i)))
+        if distance is None:
+            continue
+        key = (j, i) if (j, i) in merged and (i, j) not in merged else (i, j)
+        merged[key] = {"length": float(distance), **merged.get(key, {})}
+    return merged
+
+
+def _read_node_positions(path: Path) -> dict:
+    """Read {node_id: (x, y)} from a JSON file with string keys."""
+    with open(path, "r") as f:
+        raw = json.load(f)
+    return {int(node): tuple(position) for node, position in raw.items()}
+
+
 def read_scenario(path) -> ScenarioParams:
     """Read and validate a scenario configuration from a YAML file.
+
+    Optional data files in the same folder are picked up automatically:
+    - adj_matrix.npy: the adjacency matrix, unless the YAML defines one.
+    - edge_distances.pkl: link lengths, {(i, j): length}. Both directions of a link get
+      the (i, j), i < j, length. A length set in the YAML ``links`` section wins.
+    - node_positions.json: node positions for plots, {"node_id": [x, y]}.
 
     Args:
         path: Path to the YAML configuration file.
@@ -184,6 +235,18 @@ def read_scenario(path) -> ScenarioParams:
 
     # Link overrides can only be checked once the adjacency matrix is known
     _validate_links(config, adjacency_matrix=adjacency_matrix)
+    link_overrides = {
+        _parse_pair_key(k, label="links", example="i_j"): v
+        for k, v in config.get("links", {}).items()
+    }
+    if EDGE_DISTANCES_FILENAME in data_files and adjacency_matrix is not None:
+        link_overrides = _with_edge_lengths(
+            link_overrides, _read_edge_distances(data_files[EDGE_DISTANCES_FILENAME]), adjacency_matrix
+        )
+    positions = (
+        _read_node_positions(data_files[NODE_POSITIONS_FILENAME])
+        if NODE_POSITIONS_FILENAME in data_files else None
+    )
 
     # Initialize ScenarioSpec dataclass
     scenario_params = ScenarioParams(
@@ -192,10 +255,7 @@ def read_scenario(path) -> ScenarioParams:
         simulation_steps=config["simulation"]["simulation_steps"],
         unit_time=config["simulation"]["unit_time"],
         default_link=config["default_link"],
-        link_overrides={
-            _parse_pair_key(k, label="links", example="i_j"): v
-            for k, v in config.get("links", {}).items()
-        },
+        link_overrides=link_overrides,
         demand={
             int(k.split("_")[1]): DemandParams(**v)
             for k, v in config.get("demand", {}).items()
@@ -215,6 +275,7 @@ def read_scenario(path) -> ScenarioParams:
         assign_flows_type=config["simulation"].get("assign_flows_type", "classic"),
         path_finder=PathFinderParams(**config["simulation"].get("path_finder", {})),
         adjacency_matrix=adjacency_matrix,
+        positions=positions,
     )
 
     # Load OD flows from CSV if specified, relative to the YAML file
@@ -540,7 +601,7 @@ def build_configs(params: ScenarioParams, positions=None) -> dict[str, NetworkCo
 
     Args:
         params: ScenarioParams dataclass containing the normalized scenario parameters.
-        positions: Optional dictionary of node positions. 
+        positions: Optional dictionary of node positions; defaults to params.positions.
 
     Returns:
         dict: A dictionary containing 'network' and 'simulation' keys with their respective dataclass instances.
@@ -580,7 +641,7 @@ def build_configs(params: ScenarioParams, positions=None) -> dict[str, NetworkCo
         nodes=nodes_configs,
         origin_nodes=params.origin_nodes,
         destination_nodes=params.destination_nodes,
-         # Postiions are populated later from node_positions.json
+        positions=dict(positions if positions is not None else params.positions or {}),
     )
 
     simulation_config = SimulationConfig(

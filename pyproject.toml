@@ -32,6 +32,7 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
+map = ["folium>=0.14"]
 dev = [
   "pytest",
   "coverage>=7.13.0",

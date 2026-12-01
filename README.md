@@ -54,8 +54,9 @@ simulation = ps.Simulation.from_configs(ps.load_config("data/delft/sim_params.ya
 simulation.run()
 
 # Save the results and plot them
-ps.OutputHandler(base_dir="outputs", simulation_dir="delft").save_network_state(simulation)
-ps.NetworkVisualizer(simulation=simulation).plot_od_paths()
+data = ps.viz.RunData.from_simulation(simulation)
+data.save("outputs/delft/run.npz")
+ps.viz.plot_network(data, metric="density", save="outputs/delft/density.png")
 ```
 
 A complete, commented walk-through is in [`examples/delft_simulation.py`](examples/delft_simulation.py).
@@ -100,11 +101,39 @@ The `examples/` directory contains various simulation scenarios:
 
 ## Visualization
 
-PedNStream provides rich visualization capabilities:
-- Network state visualization
-- Density and flow animations
-- Interactive network dashboard
-- Time-series analysis tools
+Visualisation lives in `pednstream.viz` and is optional: a simulation never needs it, so runs
+work on headless systems. Results are copied into `RunData` (one array per metric, shaped
+time steps × links), saved as a compact `.npz`, and drawn from there, now or later:
+
+```python
+data = ps.viz.RunData.from_simulation(simulation)    # or ps.viz.RunData.load("outputs/delft")
+data.save("outputs/delft/run.npz")                   # json_export=True also writes the JSON files
+
+ps.viz.plot_network(data, time_step=400, metric="density", direction="max", show=True)
+ps.viz.plot_od_paths(data, save="outputs/delft/od_paths.png")
+ps.viz.plot_link_series(data, links=[(162, 189)], metrics=("density", "speed"))
+ps.viz.plot_totals(data, save="outputs/delft/pedestrians.png")
+
+# every=5 draws every 5th step; fps=12 plays 12 frames per second. Save as .gif, .html or .mp4.
+ps.viz.animate_network(data, metric="density", every=5, fps=12, save="outputs/delft/density.gif")
+```
+
+Nothing is shown unless `show=True`, and `save=` picks the file type from the extension.
+Colours (`cmap`, `vmin`, `vmax`, or `"auto"`), the nodes shown, labels, gate widths
+(`show_gates`) and how the two directions of a street are combined (`direction`: forward,
+reverse, max, mean, sum) can be set on every map.
+
+To watch a run live, a separate process draws the latest state while the simulation runs
+without waiting for it:
+
+```python
+with ps.viz.LiveViewer(metric="density", every=5, max_fps=10) as viewer:
+    simulation.add_observer(viewer)
+    simulation.run()
+```
+
+An interactive web map needs folium: `pip install "pednstream[map]"`, then
+`ps.viz.save_web_map(data, "map.html")`. `NetworkVisualizer` is deprecated in favour of `pednstream.viz`.
 
 ![Network Animation Example](./docs/_static/network_animation.gif)
 ## Demo on Delft Center

@@ -50,6 +50,7 @@ class Simulation:
         self.config = simulation_config
         self.logger = logging.getLogger("pednstream.simulation") if logger is None else logger
         self.time_step = 0  # last simulated time step
+        self._observers: list[Callable] = []
 
         self.network = Network(network_config)
         self.network.create()
@@ -191,7 +192,23 @@ class Simulation:
             od_manager=self.od_manager,
             assign_flows_type=self.config.assign_flows_type,
         )
+        for observer in self._observers:
+            observer(self, self.time_step)
         return self.time_step
+
+    def add_observer(self, observer: Callable) -> None:
+        """Call ``observer(simulation, time_step)`` after every simulated step.
+
+        Observers read the state (e.g. ``pednstream.viz.LiveViewer`` sends it to a viewer
+        process); they must not change it. Without observers a step costs nothing extra.
+        """
+        if not callable(observer):
+            raise TypeError(f"observer must be callable, got {type(observer).__name__}")
+        self._observers.append(observer)
+
+    def remove_observer(self, observer: Callable) -> None:
+        """Stop calling an observer added with ``add_observer``."""
+        self._observers.remove(observer)
 
     def run(self, until: Optional[int] = None) -> None:
         """Simulate up to time step ``until`` (default: simulation_steps).

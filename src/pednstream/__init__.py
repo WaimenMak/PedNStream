@@ -7,8 +7,11 @@ Everything needed to run a simulation is available from this package::
     simulation = ps.Simulation.from_configs(ps.load_config("sim_params.yaml"))
     simulation.run()
 
-    ps.OutputHandler(base_dir="outputs", simulation_dir="my_run").save_network_state(simulation)
-    ps.NetworkVisualizer(simulation=simulation).plot_od_paths()
+    data = ps.viz.RunData.from_simulation(simulation)
+    data.save("outputs/my_run/run.npz")
+    ps.viz.plot_network(data, metric="density", save="outputs/my_run/density.png")
+
+Visualisation (``ps.viz``) is optional: a simulation never needs it.
 
 Advanced building blocks (Network, Link, Node, PathFinder, ...) live in ``pednstream.ltm``
 and the configuration helpers in ``pednstream.utils.config``.
@@ -25,17 +28,20 @@ from .utils.config import load_config
 if TYPE_CHECKING:  # visible to IDEs and type checkers; imported lazily at runtime
     from .utils.output_handler import OutputHandler
     from .utils.visualizer import NetworkVisualizer
+    from . import viz
 
 # Saving and plotting pull in pandas and matplotlib: load them on first use (PEP 562),
 # so `import pednstream` stays light.
 _LAZY_ATTRIBUTES = {
     "OutputHandler": "pednstream.utils.output_handler",
-    "NetworkVisualizer": "pednstream.utils.visualizer",
+    "NetworkVisualizer": "pednstream.utils.visualizer",  # deprecated: use viz
 }
+_LAZY_MODULES = {"viz": "pednstream.viz"}
 
 __all__ = [
     "Simulation",
     "load_config",
+    "viz",
     "OutputHandler",
     "NetworkVisualizer",
     "InvalidConfigError",
@@ -45,6 +51,10 @@ __all__ = [
 
 
 def __getattr__(name: str):
+    if name in _LAZY_MODULES:
+        value = importlib.import_module(_LAZY_MODULES[name])
+        globals()[name] = value
+        return value
     module = _LAZY_ATTRIBUTES.get(name)
     if module is None:
         raise AttributeError(f"module 'pednstream' has no attribute {name!r}")

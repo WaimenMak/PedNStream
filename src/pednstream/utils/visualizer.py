@@ -1,3 +1,4 @@
+import warnings
 import networkx as nx
 import matplotlib.pyplot as plt
 import matplotlib.animation as animation
@@ -18,7 +19,14 @@ class NetworkVisualizer:
             simulation_dir (str, optional): Path to a directory containing saved simulation data.
             pos (dict, optional): A dictionary mapping node IDs to their positions (x, y). 
         
+        .. deprecated:: Use ``pednstream.viz`` (RunData, plot_network, animate_network, LiveViewer).
         """
+        warnings.warn(
+            "NetworkVisualizer is deprecated and will be removed in a future release; "
+            "use pednstream.viz (RunData, plot_network, animate_network, LiveViewer) instead.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
         self.simulation = simulation
         if simulation is not None:
             self.network = simulation.network

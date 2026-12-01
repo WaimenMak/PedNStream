@@ -278,3 +278,51 @@ def test_build_configs_passes_od_flows():
     simulation_config = build_configs(params)["simulation"]
 
     assert simulation_config.od_flows == {(0, 3): 10.5, (2, 3): 0.0}
+
+
+def test_read_scenario_reads_edge_distances_and_positions(tmp_path):
+    """edge_distances.pkl sets link lengths (YAML `links` wins); node_positions.json sets positions."""
+    import json
+    import pickle
+
+    np.save(tmp_path / "adj_matrix.npy", ADJ)
+    (tmp_path / "my_od.csv").write_text(OD_CSV)
+    yaml_text = textwrap.dedent(SCENARIO_YAML).replace('  "1_2":\n    length: 120\n', '  "2_1":\n    width: 3\n')
+    (tmp_path / "sim.yaml").write_text(yaml_text)
+    distances = {
+        (0, 1): 10.0, (1, 0): 11.0,  # the i < j distance is used for both directions
+        (2, 1): 20.0,                # only the reverse key exists
+        (2, 3): 30.0,
+        (0, 3): 99.0,                # not a link: ignored
+    }
+    with open(tmp_path / "edge_distances.pkl", "wb") as f:
+        pickle.dump(distances, f)
+    (tmp_path / "node_positions.json").write_text(json.dumps({str(n): [n, 2 * n] for n in range(5)}))
+
+    params = read_scenario(tmp_path / "sim.yaml")
+
+    assert params.link_overrides == {
+        (0, 1): {"length": 10.0},
+        (2, 1): {"length": 20.0, "width": 3},  # YAML key kept, length added
+        (2, 3): {"length": 30.0},
+    }  # (1, 4) has no distance: default length
+    assert params.positions == {n: (n, 2 * n) for n in range(5)}
+
+    configs = build_configs(params)
+    lengths = {link.link_id: link.length for link in configs["network"].links}
+    assert lengths[(0, 1)] == lengths[(1, 0)] == 10.0
+    assert lengths[(1, 2)] == lengths[(2, 1)] == 20.0
+    assert lengths[(1, 4)] == DEFAULT_LINK["length"]
+    assert configs["network"].positions[3] == (3, 6)
+
+
+def test_yaml_link_length_wins_over_edge_distances(tmp_path):
+    import pickle
+
+    np.save(tmp_path / "adj_matrix.npy", ADJ)
+    (tmp_path / "my_od.csv").write_text(OD_CSV)
+    (tmp_path / "sim.yaml").write_text(textwrap.dedent(SCENARIO_YAML))  # links: 1_2 length 120
+    with open(tmp_path / "edge_distances.pkl", "wb") as f:
+        pickle.dump({(1, 2): 20.0}, f)
+
+    assert read_scenario(tmp_path / "sim.yaml").link_overrides == {(1, 2): {"length": 120}}

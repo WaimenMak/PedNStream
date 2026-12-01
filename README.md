@@ -40,26 +40,25 @@ Manages route choice and navigation:
 
 ### Basic Network Simulation
 
+A scenario is a folder with a `sim_params.yaml` (see below) and, optionally,
+`adj_matrix.npy`, `edge_distances.pkl` (link lengths) and `node_positions.json` (for plots).
+Everything you need comes from a single import:
+
 ```python
-from src.utils.env_loader import NetworkEnvGenerator
-from src.utils.visualizer import NetworkVisualizer
+import pednstream as ps
 
-# Initialize network from configuration
-env_generator = NetworkEnvGenerator()
-network_env = env_generator.create_network("example_config")
+# Load the scenario and build the simulation (network, demand, OD flows and routes)
+simulation = ps.Simulation.from_configs(ps.load_config("data/delft/sim_params.yaml"))
 
-# Run simulation
-for t in range(1, env_generator.config['params']['simulation_steps']):
-    network_env.network_loading(t)
+# Run every time step (or simulation.step() for one step at a time)
+simulation.run()
 
-# Visualize results
-visualizer = NetworkVisualizer(simulation_dir="output_dir")
-anim = visualizer.animate_network(
-    start_time=0,
-    end_time=env_generator.config['params']['simulation_steps'],
-    edge_property='density'
-)
+# Save the results and plot them
+ps.OutputHandler(base_dir="outputs", simulation_dir="delft").save_network_state(simulation)
+ps.NetworkVisualizer(simulation=simulation).plot_od_paths()
 ```
+
+A complete, commented walk-through is in [`examples/delft_simulation.py`](examples/delft_simulation.py).
 
 ### Configuration Example
 

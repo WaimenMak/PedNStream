@@ -259,72 +259,6 @@ class Node:
         self.current_turn_probs_step[od_pair] = time_step
         return self.node_turn_probs
 
-    def update_turning_fractions(
-        self, time_step: int, od_manager, alpha, beta, omega, temp, std_dev
-    ):
-        """Calculate turning fractions using stored turn probabilities."""
-        turning_fractions = np.zeros(self.edge_num)
-        # Update P(od|up) for each upstream node
-        for up_node, od_pairs in self.up_od_probs.items():
-            total_flow = 0
-            # First pass: calculate total flow
-            for od_pair in od_pairs:
-                flow = od_manager.get_od_flow(od_pair[0], od_pair[1], time_step)
-                od_pairs[od_pair] = flow
-                total_flow += flow
-
-            # Second pass: normalize to get probabilities
-            if total_flow > 0:
-                for od_pair in od_pairs:
-                    od_pairs[od_pair] /= total_flow
-            else:
-                # If no flow, set equal probabilities
-                n_pairs = len(od_pairs)
-                for od_pair in od_pairs:
-                    od_pairs[od_pair] = 1.0 / n_pairs if n_pairs > 0 else 0
-
-        # Calculate final turning fractions
-        # Link endpoints are node ids; -1 stands for the outside of a virtual link.
-        upstream_nodes = [
-            link.start_node if link.start_node is not None else -1
-            for link in self.incoming_links
-        ]
-        downstream_nodes = [
-            link.end_node if link.end_node is not None else -1
-            for link in self.outgoing_links
-        ]
-
-        idx = 0
-        for up in upstream_nodes:
-            for down in downstream_nodes:
-                if up == down:
-                    continue
-                turn = (up, down)
-                prob_sum = 0
-
-                # Get all OD pairs for this turn
-                od_pairs = self.ods_in_turns.get(turn, set())
-                for od_pair in od_pairs:
-                    # P(down|up,od) from node_turn_probs
-                    self.update_node_turn_probs(
-                        od_pair,
-                        time_step=time_step,
-                        alpha=alpha,
-                        beta=beta,
-                        omega=omega,
-                        temp=temp,
-                        std_dev=std_dev,
-                    )
-                    turn_prob = self.node_turn_probs[od_pair].get(turn, 0)
-                    # P(od|up) from up_od_probs
-                    od_prob = self.up_od_probs[up].get(od_pair, 0)
-                    prob_sum += turn_prob * od_prob
-
-                turning_fractions[idx] = prob_sum
-                idx += 1
-
-        return turning_fractions
-
     def check_fractions(self):
         """
         Check if the turning fractions are valid and normalize if needed.
@@ -352,17 +286,6 @@ class Node:
 
         self.turning_fractions = fract.flatten()
         return self.turning_fractions
-
-    def calculate_node_turning_fractions(
-        self, time_step: int, od_manager, alpha, beta, omega, temp, std_dev
-    ):
-        """Calculate and store this node's current turning fractions."""
-        if self.source_num > 2:
-            fractions = self.update_turning_fractions(
-                time_step, od_manager, alpha, beta, omega, temp, std_dev
-            )
-            self.turning_fractions = fractions
-            self.check_fractions()
 
     def assign_flows(self, time_step: int, type="classic"):
         """Assign flows through the node for a time step (time_step starts from 1).

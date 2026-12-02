@@ -79,7 +79,6 @@ def cal_travel_speed(density, v_f, k_critical, k_jam):
     elif k_critical < density:
         # TODO: Is this necessary?
         noise = 0
-        print("noise set to:", noise)
         # if np.random.rand() < 0.5:
         #     noise = np.random.normal(0, 0.1)
         # return max(0, v_f * (1 - density / k_jam) + noise)

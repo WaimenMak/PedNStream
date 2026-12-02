@@ -7,7 +7,9 @@ a file whose type follows its extension (.png, .svg, .pdf; animations: .gif, .ht
 
 from __future__ import annotations
 
+import logging
 import math
+import time
 from pathlib import Path
 from typing import Iterable, Optional, Sequence, Union
 
@@ -19,6 +21,8 @@ from matplotlib.collections import LineCollection
 
 from pednstream.viz.data import RunData
 from pednstream.viz.render import NetworkArtist, metric_info, node_positions, open_fraction, style_axes
+
+logger = logging.getLogger(__name__)
 
 PathLike = Union[str, Path]
 NON_INTERACTIVE_BACKENDS = {"agg", "pdf", "ps", "svg", "pgf", "cairo", "template"}
@@ -372,6 +376,7 @@ def animate_network(
 
 
 def _save_animation(anim, path: Path, fps: float, dpi: int) -> None:
+    start = time.perf_counter()
     path.parent.mkdir(parents=True, exist_ok=True)
     suffix = path.suffix.lower()
     if suffix == ".gif":
@@ -380,6 +385,7 @@ def _save_animation(anim, path: Path, fps: float, dpi: int) -> None:
         path.write_text(anim.to_jshtml(fps=fps))
     else:  # .mp4 (ffmpeg checked before drawing)
         anim.save(path, writer=animation.FFMpegWriter(fps=fps), dpi=dpi)
+    logger.info("Animation saved to %s in %.1f s", path, time.perf_counter() - start)
 
 
 def frame_count(start: int, end: int, every: int) -> int:

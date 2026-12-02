@@ -1,11 +1,15 @@
 """Nodes of the network: where links meet and flows are assigned (node model)."""
 
+import logging
+
 import numpy as np
 from collections import defaultdict
 from dataclasses import dataclass
 from typing import Optional
 from pednstream.ltm import solver
 from pednstream.ltm.link import VirtualLink, VirtualLinkCreator, virtual_link_config
+
+logger = logging.getLogger(__name__)  # per-step code: lazy "%s" arguments only
 
 @dataclass(frozen=True)
 class NodeConfig:
@@ -338,8 +342,9 @@ class Node:
                 if row_sum > 1e-6:
                     # Normalize by sum - preserves relative probabilities
                     fract[i] = fract[i] / row_sum
-                    print(
-                        f"Warning: turning fractions at node {self.id} for downstream {i} do not sum to 1. Normalizing."
+                    logger.debug(
+                        "Turning fractions at node %s towards downstream %s sum to %s: normalised",
+                        self.id, i, row_sum,
                     )
                 else:
                     # No information available - use equal probabilities

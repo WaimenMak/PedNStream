@@ -91,6 +91,93 @@ demand:
     base_lambda: 5
 ```
 
+### Logging
+
+PedNStream prints nothing by itself. Every module logs under the `pednstream` logger, and
+one call turns the messages on:
+
+```python
+ps.configure_logging("INFO")                                   # to the console
+ps.configure_logging("DEBUG", file="outputs/run.log", console=False)   # to a file only
+```
+
+Or set the level per scenario in the YAML file:
+
+```yaml
+simulation:
+  log_level: INFO
+```
+
+| Level | What you see |
+|---|---|
+| `WARNING` | Problems the run works around: no path between an OD pair, a live viewer that does not respond. |
+| `INFO` | A few lines per run: demand per origin, routes found, run time, saved animations. |
+| `DEBUG` | Also per-step events, such as a negative receiving flow set to 0 or turning fractions normalised. |
+
+Levels apply to the whole Python process: for simulations built one after another, the
+level of the last one applies. A message whose level is switched off costs well under a
+microsecond. On the Delft scenario, `DEBUG` adds about 500 lines and no measurable run time.
+Each message written costs a few microseconds, so code that logs at every step can slow
+long runs.
+
+#### How it works
+
+PedNStream uses Python's standard `logging` module. Nothing is specific to PedNStream except
+the small helper module `src/pednstream/log.py`.
+
+```
+pednstream                       <- level and handlers are set here (configure_logging, log_level)
+├── pednstream.ltm.simulation    set-up summary, run start and end
+├── pednstream.ltm.od_manager    demand defaults, OD flows
+├── pednstream.ltm.path_finder   routes, missing paths
+├── pednstream.ltm.link_flow     per-step link events
+├── pednstream.ltm.node          per-step node events
+├── pednstream.viz.live          live viewer
+└── pednstream.viz.plots         saved animations
+```
+
+1. **One logger per module.** Each module creates its logger once, when it is imported:
+   `logger = logging.getLogger(__name__)`. Because module names start with `pednstream.`,
+   every logger is a child of the `pednstream` logger. A message goes up the tree to
+   `pednstream`, so the level and output set there apply to the whole library. No logger is
+   passed between objects. Each record carries its module's name, so you can see where a
+   message comes from.
+2. **Silent by default.** `import pednstream` attaches only a `logging.NullHandler` to the
+   `pednstream` logger and sets no level, as the Python documentation recommends for
+   libraries. Messages are dropped until you set up output: with `ps.configure_logging`, or
+   with your own `logging` setup, because messages also reach the root logger.
+3. **`configure_logging(level, file=None, console=True, fmt=...)`** sets the level of the
+   `pednstream` logger, then attaches a console handler (stderr) and, if `file` is given, a
+   file handler. It marks the handlers it adds, so calling it again replaces them instead of
+   adding duplicates. While its handlers are attached it stops messages from also going to
+   the root logger, so a line is never printed twice.
+4. **`simulation.log_level` in the YAML** is checked when the configuration is loaded (an
+   unknown name raises `InvalidConfigError`). It is applied as the first thing when the
+   `Simulation` is built, so it already covers the set-up messages (demand, routes). It only
+   sets the level; it adds no output, so combine it with `configure_logging` or your own
+   handlers.
+5. **Fine-grained control** works as in any Python program. For example, to see only the
+   route messages at DEBUG:
+
+   ```python
+   import logging
+   ps.configure_logging("INFO")
+   logging.getLogger("pednstream.ltm.path_finder").setLevel(logging.DEBUG)
+   ```
+
+**When adding log messages to PedNStream:**
+
+- Get the module's logger with `logging.getLogger(__name__)`. Never create handlers, and
+  never call `print`.
+- Choose the level from the table above: `WARNING` when the run works around a problem,
+  `INFO` for at most a few lines per run, `DEBUG` for anything that can happen every step.
+- In code that runs every step (`link_flow.py`, `link.py`, `node.py`, the turning fractions
+  in `path_finder.py`), pass the values as arguments, never in an f-string:
+  `logger.debug("Negative receiving flow %s on link %s", flow, link.link_id)`. The text is
+  then only built when the message is actually written. If preparing the values costs
+  something itself, check first:
+  `if logger.isEnabledFor(logging.DEBUG): ...`.
+
 ## Example Scenarios
 
 The `examples/` directory contains various simulation scenarios:

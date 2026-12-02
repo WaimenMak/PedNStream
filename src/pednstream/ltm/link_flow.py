@@ -8,9 +8,16 @@ Time-step convention: functions take the current step ``t``. Flows are computed 
 state at the previous step ``t - 1`` and stored at index ``t - 1``.
 
 The order of random draws matters for reproducibility (seeded runs); keep it unchanged.
+
+These functions run for every link at every step: log with ``logger.debug("...", args)``
+(``%`` placeholders, never f-strings), so a disabled message costs only the level check.
 """
 
+import logging
+
 import numpy as np
+
+logger = logging.getLogger(__name__)
 
 # Diffusion (platoon dispersion) outflow: number of past inflow steps that are dispersed.
 DIFFUSION_LAYERS = 4
@@ -111,7 +118,7 @@ def receiving_flow(
 
     flow = min(boundary, gate_capacity(link, link.back_gate_width))
     if flow < 0:
-        print(f"Negative receiving flow detected, {flow} at {time_step}")
+        logger.debug("Negative receiving flow %s on link %s at step %s, set to 0", flow, link.link_id, time_step)
     flow = max(flow, 0)
 
     previous_flow = link.receiving_flow[previous_step - 1]

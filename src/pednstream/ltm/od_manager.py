@@ -3,6 +3,7 @@ from dataclasses import dataclass
 import numpy as np
 import logging
 
+logger = logging.getLogger(__name__)
 
 @dataclass
 class DemandConfig:
@@ -17,8 +18,7 @@ class DemandConfig:
 class ODManager:
     """Manages Origin-Destination flows and operations."""
 
-    def __init__(self, simulation_steps: int, logger: logging.Logger = None):
-        self.logger = logger or logging.getLogger(__name__)
+    def __init__(self, simulation_steps: int):
         self.od_flows = {}  # {(o,d): array of flows}
         self.simulation_steps = simulation_steps
         self._default_zero_flow = np.zeros(self.simulation_steps + 1)
@@ -38,7 +38,7 @@ class ODManager:
             self._set_predefined_flows(od_flows)
         else:
             # Initialize with ones, the ratio are all equal
-            self.logger.info("No OD flows provided, initializing with ones")
+            logger.debug("No OD flows provided: every OD pair gets the same share")
             for o in origin_nodes:
                 for d in destination_nodes:
                     if o != d:
@@ -71,8 +71,7 @@ class DemandGenerator:  # Generate a function for the simulation at initializati
     """Generate demand patterns for origin nodes."""
 
     # TODO: Refactor to reduce repetion.
-    def __init__(self, simulation_steps: int, params: dict, logger: logging.Logger):
-        self.logger = logger
+    def __init__(self, simulation_steps: int, params: dict):
         self.simulation_steps = simulation_steps
         self.params = params
         self.time = np.arange(simulation_steps)
@@ -113,10 +112,7 @@ class DemandGenerator:  # Generate a function for the simulation at initializati
                 peak_position=origin_config.get('peak_position', 0.5)
             )
         except KeyError:
-            if self.logger:
-                self.logger.info(
-                    f"No demand configuration found for origin {origin_id}, using defaults"
-                )
+            logger.warning("No demand configuration for origin %s: using the defaults", origin_id)
             return DemandConfig()
 
     def generate_gaussian_peaks(self, origin_id: int, params=None) -> np.ndarray:

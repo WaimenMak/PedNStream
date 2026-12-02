@@ -17,6 +17,7 @@ How it stays out of the simulation's way:
 from __future__ import annotations
 
 import json
+import logging
 import os
 import secrets
 import subprocess
@@ -31,6 +32,8 @@ from typing import Optional
 import numpy as np
 
 from pednstream.viz.data import NetworkLayout
+
+logger = logging.getLogger(__name__)
 
 NON_INTERACTIVE_BACKENDS = {"agg", "pdf", "ps", "svg", "pgf", "cairo", "template"}
 
@@ -283,7 +286,8 @@ class LiveViewer:
                 return
         except (OSError, EOFError):
             pass
-        shared.close()  # the viewer did not attach; carry on without it
+        shared.close()
+        logger.warning("The live viewer did not respond; the simulation continues without it")
 
 
 def _open_width(link, time_step: int) -> float:

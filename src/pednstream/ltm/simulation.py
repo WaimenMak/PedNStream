@@ -22,15 +22,19 @@ reproducible whatever demand patterns are used; without one, every run differs.
 """
 
 import logging
+import time
 from typing import Callable, Iterable, Optional
 
 import numpy as np
 
+from pednstream.log import set_log_level
 from pednstream.ltm.network import Network, NetworkConfig
 from pednstream.ltm.od_manager import DemandGenerator, ODManager
 from pednstream.ltm.path_finder import PathFinder
 
 DEFAULT_DEMAND_PATTERN = "gaussian_peaks"
+
+logger = logging.getLogger(__name__)
 
 
 class Simulation:
@@ -41,7 +45,6 @@ class Simulation:
         network_config: NetworkConfig,
         simulation_config,
         demand_patterns: Optional[Iterable[Callable]] = None,
-        logger: Optional[logging.Logger]= None
     ):
         """Build the network and prepare the run (demand, OD flows, paths).
 
@@ -51,14 +54,17 @@ class Simulation:
             demand_patterns: custom demand functions ``f(origin_id, params) -> ndarray``,
                 registered under their function name and selectable with
                 ``demand.origin_<id>.pattern`` in the configuration.
-            logger (logging.Logger | None): logger for the demand generator and path finder.
+
+        A ``log_level`` in the configuration sets the level of every PedNStream logger
+        (process-wide, see ``pednstream.log``).
         """
         self.config = simulation_config
+        if getattr(simulation_config, "log_level", None) is not None:
+            set_log_level(simulation_config.log_level)
         if simulation_config.seed is not None:
             # Seed before any random draw. Some demand patterns reseed again before their
             # own draws (as the reference does); others (e.g. constant) never do.
             np.random.seed(simulation_config.seed)
-        self.logger = logging.getLogger("pednstream.simulation") if logger is None else logger
         self.time_step = 0  # last simulated time step
         self._observers: list[Callable] = []
 
@@ -66,9 +72,7 @@ class Simulation:
         self.network.create()
         self.network.allocate(simulation_config.simulation_steps)
 
-        self.demand_generator = DemandGenerator(
-            simulation_config.simulation_steps, self.params, self.logger
-        )
+        self.demand_generator = DemandGenerator(simulation_config.simulation_steps, self.params)
         for func in demand_patterns or []:
             self.demand_generator.register_pattern(func.__name__, func)
         self._assign_demand()
@@ -151,8 +155,7 @@ class Simulation:
             )
             demand = self.demand_generator.generate_custom(node_id, pattern)
             self.network.set_demand(node_id, demand)
-            if self.logger:
-                self.logger.info(f"Total demand of origin node {node_id}: {demand.sum()}")
+            logger.info("Total demand of origin node %s: %s", node_id, demand.sum())
 
     def _controllers(self) -> tuple[set, list]:
         """Controller nodes and links, as the path finder expects them.
@@ -167,7 +170,7 @@ class Simulation:
 
     def _init_route_choice(self) -> None:
         """OD flows and path finder (only with destination nodes)."""
-        self.od_manager = ODManager(self.simulation_steps, logger=self.logger)
+        self.od_manager = ODManager(self.simulation_steps)
         self.od_manager.init_od_flows(
             self.origin_nodes, self.destination_nodes, self.config.od_flows or None
         )
@@ -179,11 +182,12 @@ class Simulation:
             params=self.params,
             controller_nodes=controller_nodes,
             controller_links=controller_links,
-            logger=self.logger,
         )
         self.path_finder.find_od_paths(
             od_pairs=self.od_manager.od_flows.keys(), nodes=self.network.nodes
         )
+        paths = self.path_finder.od_paths
+        logger.info("Routes: %d paths for %d OD pairs", sum(map(len, paths.values())), len(paths))
 
     # ------------------------------------------------------------------
     # Time loop
@@ -231,6 +235,11 @@ class Simulation:
             raise ValueError(
                 f"until must be between {self.time_step} and {self.simulation_steps}, got {until}."
             )
+        if self.time_step == until:
+            return None
+        start, first = time.perf_counter(), self.time_step + 1
+        logger.info("Simulating steps %d to %d", first, until)
         while self.time_step < until:
             self.step()
+        logger.info("Simulated steps %d to %d in %.1f s", first, until, time.perf_counter() - start)
         return None

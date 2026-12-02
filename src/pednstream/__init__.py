@@ -15,13 +15,17 @@ Visualisation (``ps.viz``) is optional: a simulation never needs it.
 
 Advanced building blocks (Network, Link, Node, PathFinder, ...) live in ``pednstream.ltm``
 and the configuration helpers in ``pednstream.utils.config``.
+
+The library prints nothing by itself; ``ps.configure_logging("INFO")`` shows its messages.
 """
 
 import importlib
+import logging
 from typing import TYPE_CHECKING
 
 from .__version__ import __version__
 from .exceptions import InvalidConfigError, RequiredConfigError
+from .log import configure_logging
 from .ltm.simulation import Simulation
 from .utils.config import load_config
 
@@ -38,9 +42,13 @@ _LAZY_ATTRIBUTES = {
 }
 _LAZY_MODULES = {"viz": "pednstream.viz"}
 
+# A library adds no log output of its own (see pednstream.log for how to turn it on).
+logging.getLogger(__name__).addHandler(logging.NullHandler())
+
 __all__ = [
     "Simulation",
     "load_config",
+    "configure_logging",
     "viz",
     "OutputHandler",
     "NetworkVisualizer",

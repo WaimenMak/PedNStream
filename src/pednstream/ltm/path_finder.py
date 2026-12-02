@@ -1,3 +1,4 @@
+import logging
 import math
 
 import networkx as nx
@@ -6,6 +7,7 @@ from collections import defaultdict
 from heapq import heappush, heappop
 from pednstream.ltm.node import Node
 
+logger = logging.getLogger(__name__)
 
 
 def k_shortest_paths(graph, origin, dest, k):
@@ -158,7 +160,6 @@ class PathFinder:
         params=None,
         controller_nodes=None,
         controller_links=None,
-        logger=None,
     ):
         self.od_paths = {}  # {(origin, dest): [path1, path2, ...]}
         self.graph = self._create_graph(links)
@@ -170,7 +171,6 @@ class PathFinder:
         self._link_cache_step = -1  # Last timestep for which link cache was built
         self._link_density_cache = {}  # {(node_id, down_node): normalized_density}
         self._link_capacity_cache = {}  # {(node_id, down_node): capacity}
-        self.logger = logger
 
         # Get parameters from config or use defaults
         path_params = params.get("path_finder", {}) if params else {}
@@ -188,7 +188,6 @@ class PathFinder:
         )  # random variable in the utility function follow the normal distribution
         self.k_paths = path_params.get("k_paths", 3)
         self.controller_k_paths = path_params.get("controller_k_paths", 100) # default to 100 paths
-        self.verbose = path_params.get("verbose", True)  # Control path finding logging
 
         # Controller configuration
         self.controller_nodes = controller_nodes
@@ -251,8 +250,7 @@ class PathFinder:
                         self.node_to_od_pairs[node].add((origin, dest))
 
             except nx.NetworkXNoPath:
-                if self.logger and self.verbose:
-                    self.logger.info(f"No path found between {origin} and {dest}")
+                logger.warning("No path found between %s and %s", origin, dest)
                 self.od_paths[(origin, dest)] = []
 
         # expand the paths at controller nodes
@@ -268,16 +266,16 @@ class PathFinder:
                     num_paths_after = len(self.od_paths[od_pair])
                     paths_added = num_paths_after - num_paths_before
                     total_paths_added += paths_added
-                    if self.logger and self.verbose:
-                        self.logger.info(
-                            f"Controller node {node}: Added {paths_added} detour path(s) for OD {od_pair} (total: {total_paths_added}/{self.controller_k_paths})"
-                        )
-        self.check_if_paths_are_different(self.od_paths, self.logger, self.verbose)
+                    logger.debug(
+                        "Controller node %s: added %d detour path(s) for OD %s (total %d/%d)",
+                        node, paths_added, od_pair, total_paths_added, self.controller_k_paths,
+                    )
+        self.check_if_paths_are_different(self.od_paths)
         # Calculate and store turn probabilities for all nodes in paths
         self.calculate_all_turn_probs(nodes=nodes)
 
     @staticmethod
-    def check_if_paths_are_different(od_paths, logger=None, verbose=False):
+    def check_if_paths_are_different(od_paths):
         """Check if the paths of a od pair are all different"""
         # check if the paths of a od pair are all different
         for od_pair, paths in od_paths.items():
@@ -292,13 +290,8 @@ class PathFinder:
             unique = set(normalized)
             if len(unique) != len(normalized):
                 dup_count = len(normalized) - len(unique)
-                if logger and verbose:
-                    logger.info(
-                        f"Warning: duplicate paths detected for OD {od_pair}: {dup_count} duplicate(s)"
-                    )
+                logger.debug("Removed %d duplicate path(s) for OD %s", dup_count, od_pair)
                 od_paths[od_pair] = [list(p) for p in unique]
-                if logger and verbose:
-                    logger.info(f"Unique paths for OD {od_pair}: {od_paths[od_pair]}")
 
     def calculate_all_turn_probs(self, nodes):
         """Calculate and store turn probabilities for all nodes in paths"""

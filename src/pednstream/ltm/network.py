@@ -1,9 +1,7 @@
 """Module for defining the Network class, which represents a transportation network with nodes, links, and demand functions."""
 
-import logging
 from dataclasses import dataclass, field
 from typing import List, Optional, Dict
-from pathlib import Path
 from numpy import ndarray
 from pednstream.ltm.node import Node, NodeConfig
 from pednstream.ltm.link import LinkConfig, Link, RegularCreator, SeparatorCreator
@@ -24,8 +22,6 @@ class Network:
 
     def __init__(self, config: NetworkConfig):   
         """Initialize the Network with a configuration dictionary."""
-        self._log_level: int = logging.INFO 
-        self._verbose: bool = True 
         self.config = config
         # Stores nodes and links for the network
         self.nodes: Dict[int, Node] = {} # Dictionary to hold Node objects, keyed by node ID. Ids match the ones in the adjacency matrix.
@@ -74,61 +70,6 @@ class Network:
         """Whether the time-series state has been allocated."""
         return self._simulation_steps is not None
 
-    @property
-    def log_level(self) -> int:
-        """Get the log level."""
-        return self._log_level
-    
-    @log_level.setter
-    def log_level(self, value: int) -> None:
-        """Set the log level."""
-        self._log_level = value
-
-    @property
-    def verbose(self) -> bool:
-        """Get the verbose flag."""
-        return self._verbose    
-
-    @verbose.setter
-    def verbose(self, value: bool) -> None:
-        """Set the verbose flag."""
-        self._verbose = value
-
-    @staticmethod
-    def setup_logger(log_level=logging.INFO, log_dir=None):
-        """Set up and configure logger."""
-        if log_dir is None:
-            log_dir = Path.cwd() / "outputs" / "logs"
-        else:
-            log_dir = Path(log_dir)
-
-        # Create logs directory if it doesn't exist
-        log_dir.mkdir(parents=True, exist_ok=True)
-
-        logger = logging.getLogger(__name__)
-
-        # Only add handlers if the logger doesn't have any
-        if not logger.handlers:
-            # Configure logging format
-            formatter = logging.Formatter(
-                "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
-            )
-
-            # Console handler
-            console_handler = logging.StreamHandler()
-            console_handler.setFormatter(formatter)
-            logger.addHandler(console_handler)
-
-            # File handler
-            file_handler = logging.FileHandler(log_dir / "network.log")
-            file_handler.setFormatter(formatter)
-            logger.addHandler(file_handler)
-
-            # Set level
-            logger.setLevel(log_level)
-
-        return logger
-    
     def _create_nodes(self) -> dict[int, Node]:
         """Create Node objects (topology only) based on the provided node configurations.
 

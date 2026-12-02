@@ -13,6 +13,7 @@ import numpy as np
 from pathlib import Path
 from typing import Dict, Any, Optional, Mapping
 from pednstream.exceptions import RequiredConfigError, InvalidConfigError
+from pednstream.log import level_number
 from pednstream.ltm.network import NetworkConfig
 from dataclasses import dataclass, field
 
@@ -33,6 +34,7 @@ class SimulationConfig:
     path_finder: dict
     demand_params: dict  # Original YAML demand section for generating runtime demand
     od_flows: dict       # OD flows mapping (origin, destination) -> flow
+    log_level: Optional[str] = None  # level of every PedNStream logger; None: leave it as is
 
 class PathFinderParams:
     """Dataclass for path finder parameters."""
@@ -67,6 +69,7 @@ class ScenarioParams:
     controller_links: Optional[frozenset[tuple[int, int]]]
     controller_schedule: Optional[Mapping[int, Any]] = field(default_factory=dict)
     seed: int | None = None
+    log_level: str | None = None
     assign_flows_type: str = "classic"
     path_finder: PathFinderParams = PathFinderParams()
     adjacency_matrix: np.ndarray | None = None
@@ -272,6 +275,7 @@ def read_scenario(path) -> ScenarioParams:
             for k in config.get("controllers", {}).get("links", [])
         ),
         seed=config["simulation"].get("seed"),
+        log_level=config["simulation"].get("log_level"),
         assign_flows_type=config["simulation"].get("assign_flows_type", "classic"),
         path_finder=PathFinderParams(**config["simulation"].get("path_finder", {})),
         adjacency_matrix=adjacency_matrix,
@@ -419,7 +423,19 @@ def validate_config(
     _validate_od_flows_csv(config)
     _validate_demand(config)
     _validate_links(config, adjacency_matrix=adjacency_matrix)
+    _validate_log_level(config)
     return None
+
+
+def _validate_log_level(config: Dict[str, Any]) -> None:
+    """Validate the optional simulation.log_level (a level name such as "INFO")."""
+    level = config["simulation"].get("log_level")
+    if level is None:
+        return
+    try:
+        level_number(level)
+    except ValueError as exc:
+        raise InvalidConfigError(f"simulation.log_level: {exc}") from exc
 
 
 # BUILDS:
@@ -649,6 +665,7 @@ def build_configs(params: ScenarioParams, positions=None) -> dict[str, NetworkCo
         unit_time=unit_time,
         assign_flows_type=params.assign_flows_type,
         seed=params.seed,
+        log_level=params.log_level,
         path_finder=path_finder_params,
         demand_params=params.demand,
         od_flows=od_flows,

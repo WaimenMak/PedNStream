@@ -12,13 +12,16 @@ Typical use::
     simulation = Simulation.from_configs(load_config("sim_params.yaml"))
     simulation.run()
 
-The setup follows the reference implementation (92fa2a3 / v0.0.2-alpha) step by step,
-because the order of random draws decides the results of a seeded run:
+The setup follows the reference implementation (92fa2a3 / v0.0.2-alpha) step by step:
 demand in node discovery order, then OD flows, then the path finder.
 
-Every random draw of a run uses NumPy's global generator. With a ``seed`` in the
-configuration, the Simulation seeds it before anything else, so the whole run is
-reproducible whatever demand patterns are used; without one, every run differs.
+Randomness, with a ``seed`` in the configuration (without one, every run differs):
+
+- the built-in demand patterns draw from one generator per origin, derived from the seed
+  (see ``pednstream.ltm.od_manager``), so origins get independent demand;
+- everything else (path finder and link noise, custom demand patterns that use
+  ``np.random``) uses NumPy's global generator, which the Simulation seeds before anything
+  else. The order of those draws decides the results of a seeded run.
 """
 
 import logging
@@ -31,8 +34,6 @@ from pednstream.log import set_log_level
 from pednstream.ltm.network import Network, NetworkConfig
 from pednstream.ltm.od_manager import DemandGenerator, ODManager
 from pednstream.ltm.path_finder import PathFinder
-
-DEFAULT_DEMAND_PATTERN = "gaussian_peaks"
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +73,12 @@ class Simulation:
         self.network.create()
         self.network.allocate(simulation_config.simulation_steps)
 
-        self.demand_generator = DemandGenerator(simulation_config.simulation_steps, self.params)
+        self.demand_generator = DemandGenerator(
+            simulation_config.simulation_steps,
+            demand_params=simulation_config.demand_params,
+            seed=simulation_config.seed,
+            params=self.params,
+        )
         for func in demand_patterns or []:
             self.demand_generator.register_pattern(func.__name__, func)
         self._assign_demand()
@@ -118,7 +124,7 @@ class Simulation:
 
     @property
     def params(self) -> dict:
-        """Flat parameter dict, the format DemandGenerator and PathFinder expect.
+        """Flat parameter dict, the format PathFinder expects.
 
         Custom demand patterns receive this dict as their ``params`` argument.
         """
@@ -142,18 +148,14 @@ class Simulation:
     def _assign_demand(self) -> None:
         """Generate the demand of every origin node.
 
-        Origins are processed in node discovery order, as the reference created them,
-        so seeded runs reproduce the reference results.
+        Origins are processed in node discovery order, as the reference created them:
+        custom patterns that draw from NumPy's global generator depend on that order.
         """
         origins = set(self.origin_nodes)
-        demand_config = self.params["demand"]
         for node_id in self.network.loading_order:
             if node_id not in origins:
                 continue
-            pattern = demand_config.get(f"origin_{node_id}", {}).get(
-                "pattern", DEFAULT_DEMAND_PATTERN
-            )
-            demand = self.demand_generator.generate_custom(node_id, pattern)
+            demand = self.demand_generator.generate(node_id)
             self.network.set_demand(node_id, demand)
             logger.info("Total demand of origin node %s: %s", node_id, demand.sum())
 

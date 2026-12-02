@@ -221,8 +221,9 @@ class Network:
         Args:
             node_id (int): id of an origin node (it must have virtual links).
             demand (ndarray): demand per time step, of length simulation_steps or
-                simulation_steps + 1 (DemandGenerator patterns produce either). It is
-                stored zero-padded to simulation_steps + 1, like the link arrays.
+                simulation_steps + 1 (built-in patterns give simulation_steps + 1; custom
+                ones may give either). It is stored zero-padded to simulation_steps + 1,
+                like the link arrays.
         """
         import numpy as np
         steps = self.simulation_steps  # raises if not allocated

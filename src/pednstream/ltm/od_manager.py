@@ -1,19 +1,52 @@
-from typing import Dict, Callable
-from dataclasses import dataclass
-import numpy as np
+"""Demand at the origin nodes and OD flows for route choice.
+
+``DemandGenerator`` draws the demand profile of every origin (pedestrians entering per time
+step) from a named pattern. ``ODManager`` holds the relative flows between origin and
+destination pairs, which the path finder turns into turning fractions.
+
+Randomness: every origin draws from its own generator, ``np.random.default_rng([seed,
+origin_id])``. With a seed the demand is reproducible, origins are independent of each other
+and of the order they are generated in, and NumPy's global generator (used by the rest of the
+simulation) is not touched. Without a seed every run differs.
+"""
+
 import logging
+from dataclasses import dataclass, fields
+from typing import Any, Callable, Dict, Mapping, Optional
+
+import numpy as np
 
 logger = logging.getLogger(__name__)
 
-@dataclass
+DEFAULT_PATTERN = "gaussian_peaks"
+
+
+@dataclass(frozen=True)
 class DemandConfig:
-    """Configuration for demand generation with default."""
+    """Demand settings of one origin: the ``demand.origin_<id>`` section of the YAML file.
+
+    The defaults apply to settings an origin does not give, and to origins without a section.
+    """
 
     peak_lambda: float = 10.0
     base_lambda: float = 5.0
-    seed: int = 42
-    pattern: str = 'gaussian_peaks'
-    peak_position: float = 0.5  # Position of peak in simulation (0.0-1.0)
+    pattern: str = DEFAULT_PATTERN
+    peak_position: float = 0.5  # single_peak: position of the peak (0.0-1.0 of the run)
+
+    @classmethod
+    def from_params(cls, params: Any) -> "DemandConfig":
+        """Build from a ``DemandParams`` object or a dict; other keys are ignored.
+
+        Args:
+            params: the origin's demand settings.
+
+        Returns:
+            DemandConfig: the settings, with defaults for the missing ones.
+        """
+        values = params if isinstance(params, Mapping) else vars(params)
+        names = {field.name for field in fields(cls)}
+        return cls(**{key: value for key, value in values.items() if key in names})
+
 
 class ODManager:
     """Manages Origin-Destination flows and operations."""
@@ -81,249 +114,250 @@ class ODManager:
         ]
 
 
-class DemandGenerator:  # Generate a function for the simulation at initialization,  One per simulation.
-    """Generate demand patterns for origin nodes."""
+# ----------------------------------------------------------------------------------------
+# Built-in patterns: f(simulation_steps, config, rng) -> demand of length simulation_steps + 1
+# ----------------------------------------------------------------------------------------
 
-    def __init__(self, simulation_steps: int, params: dict) -> None:
-        """Initialize DemandGenerator with simulation steps and parameters.
-        
+
+def _time(simulation_steps: int) -> np.ndarray:
+    return np.arange(simulation_steps + 1)
+
+
+def _bump(time: np.ndarray, center: float, width: float, height: float) -> np.ndarray:
+    """Gaussian peak of the given height, centred at ``center`` with standard deviation ``width``."""
+    return height * np.exp(-((time - center) ** 2) / (2 * width**2))
+
+
+def _sample(lam: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """Number of arrivals per step: Poisson draws around the expected demand ``lam``."""
+    return rng.poisson(lam=lam)
+
+
+def gaussian_peaks(simulation_steps: int, config: DemandConfig, rng: np.random.Generator) -> np.ndarray:
+    """Two peaks of ``peak_lambda`` above ``base_lambda``, at 1/4 and 3/4 of the run.
+
+    Args:
+        simulation_steps: number of steps of the run.
+        config: the origin's demand settings.
+        rng: the origin's random generator.
+
+    Returns:
+        np.ndarray: demand per step.
+    """
+    t = simulation_steps
+    time = _time(t)
+    lam = config.base_lambda + _bump(time, t / 4, t / 20, config.peak_lambda) + _bump(
+        time, 3 * t / 4, t / 20, config.peak_lambda
+    )
+    return _sample(lam, rng)
+
+
+def constant(simulation_steps: int, config: DemandConfig, rng: np.random.Generator) -> np.ndarray:
+    """Exactly ``base_lambda`` pedestrians every step (no random draws).
+
+    Args:
+        simulation_steps: number of steps of the run.
+        config: the origin's demand settings.
+        rng: not used.
+
+    Returns:
+        np.ndarray: demand per step.
+    """
+    return np.full(simulation_steps + 1, config.base_lambda, dtype=float)
+
+
+def sudden_demand(simulation_steps: int, config: DemandConfig, rng: np.random.Generator) -> np.ndarray:
+    """``gaussian_peaks`` plus a burst: 20-49 extra pedestrians per step for 10-19 steps.
+
+    The burst starts at a random step.
+
+    Args:
+        simulation_steps: number of steps of the run.
+        config: the origin's demand settings.
+        rng: the origin's random generator.
+
+    Returns:
+        np.ndarray: demand per step.
+    """
+    demand = gaussian_peaks(simulation_steps, config, rng)
+    duration = rng.integers(10, 20)
+    start = rng.integers(0, max(1, simulation_steps - duration))
+    demand[start : start + duration] += rng.integers(20, 50)
+    return demand
+
+
+def multi_peaks(simulation_steps: int, config: DemandConfig, rng: np.random.Generator) -> np.ndarray:
+    """1 to 6 peaks, evenly spaced between 15% and 85% of the run.
+
+    Each peak is ``peak_lambda`` times a random factor between 0.5 and 1.5, with a random
+    width between 1/30 and 1/10 of the run.
+
+    Args:
+        simulation_steps: number of steps of the run.
+        config: the origin's demand settings.
+        rng: the origin's random generator.
+
+    Returns:
+        np.ndarray: demand per step.
+
+    Example:
+        Configuration in YAML::
+
+            demand:
+              origin_0:
+                pattern: multi_peaks
+                base_lambda: 5.0
+                peak_lambda: 15.0
+    """
+    t = simulation_steps
+    time = _time(t)
+    num_peaks = rng.integers(1, 7)
+    positions = np.linspace(t * 0.15, t * 0.85, num_peaks)
+    heights = config.peak_lambda * rng.uniform(0.5, 1.5, num_peaks)
+    widths = rng.uniform(t / 30, t / 10, num_peaks)
+    lam = np.full(len(time), config.base_lambda, dtype=float)
+    for position, width, height in zip(positions, widths, heights):
+        lam += _bump(time, position, width, height)
+    return _sample(lam, rng)
+
+
+def single_peak(simulation_steps: int, config: DemandConfig, rng: np.random.Generator) -> np.ndarray:
+    """One peak at ``peak_position`` (0.0-1.0 of the run), 1/10 of the run wide.
+
+    Different positions per origin give staggered demand.
+
+    Args:
+        simulation_steps: number of steps of the run.
+        config: the origin's demand settings.
+        rng: the origin's random generator.
+
+    Returns:
+        np.ndarray: demand per step.
+
+    Example:
+        Configuration in YAML::
+
+            demand:
+              origin_0:
+                pattern: single_peak
+                base_lambda: 5.0
+                peak_lambda: 15.0
+                peak_position: 0.3  # peak at 30% of the run
+    """
+    t = simulation_steps
+    lam = config.base_lambda + _bump(_time(t), t * config.peak_position, t / 10, config.peak_lambda)
+    return _sample(lam, rng)
+
+
+BUILT_IN_PATTERNS: Dict[str, Callable[[int, DemandConfig, np.random.Generator], np.ndarray]] = {
+    "gaussian_peaks": gaussian_peaks,
+    "constant": constant,
+    "sudden_demand": sudden_demand,
+    "multi_peaks": multi_peaks,
+    "single_peak": single_peak,
+}
+
+
+class DemandGenerator:
+    """Demand profiles of the origin nodes, one generator per simulation."""
+
+    def __init__(
+        self,
+        simulation_steps: int,
+        demand_params: Optional[Mapping[int, Any]] = None,
+        seed: Optional[int] = None,
+        params: Optional[dict] = None,
+    ) -> None:
+        """Initialize the generator.
+
         Args:
-            simulation_steps: Total number of simulation steps
-            params: Dictionary of parameters from the YAML configuration
+            simulation_steps: number of steps of the run.
+            demand_params: demand settings per origin id (``SimulationConfig.demand_params``:
+                ``DemandParams`` objects or dicts).
+            seed: makes the demand reproducible; None: it differs in every run.
+            params: passed unchanged to custom patterns as their ``params`` argument.
         """
         self.simulation_steps = simulation_steps
-        self.params = params
-        self.time = np.arange(simulation_steps)
-        self.seed = params.get(
-            "seed", None
-        )  # the seed from the simulation params, can be None
+        self.demand_params = dict(demand_params or {})
+        self.seed = seed
+        self.params = params if params is not None else {}
+        self._custom_patterns: Dict[str, Callable] = {}
 
-        # Dictionary to store built-in and custom demand patterns
-        self.demand_patterns: Dict[str, Callable] = {
-            'gaussian_peaks': self.generate_gaussian_peaks,
-            'constant': self.generate_constant,
-            'sudden_demand': self.generate_sudden_demand,
-            'multi_peaks': self.generate_multi_peaks,
-            'single_peak': self.generate_single_peak,
-        }
+    @property
+    def pattern_names(self) -> list:
+        """Names of the patterns available, built-in and registered."""
+        return sorted(set(BUILT_IN_PATTERNS) | set(self._custom_patterns))
 
     def register_pattern(self, pattern_name: str, pattern_func: Callable) -> None:
-        """Register a new demand pattern function.
+        """Register a custom demand pattern; it replaces a built-in one of the same name.
 
         Args:
-            pattern_name: Name of the pattern to register
-            pattern_func: Function that takes (origin_id, params) and returns np.array
+            pattern_name: name used in ``demand.origin_<id>.pattern``.
+            pattern_func: ``f(origin_id, params) -> np.ndarray`` of length simulation_steps
+                or simulation_steps + 1. ``params`` is the dict given to this generator.
         """
         if not callable(pattern_func):
             raise ValueError("pattern_func must be callable")
-        self.demand_patterns[pattern_name] = pattern_func
+        self._custom_patterns[pattern_name] = pattern_func
 
-    def _get_demand_config(self, origin_id: int) -> DemandConfig:
-        """Get demand configuration for origin with fallback to defaults.
-        
+    def config(self, origin_id: int) -> DemandConfig:
+        """Demand settings of an origin, with the defaults for anything not given.
+
         Args:
-            origin_id: ID of the origin node
-        
+            origin_id: ID of the origin node.
+
         Returns:
-            DemandConfig: Configuration for demand generation
+            DemandConfig: the origin's settings.
         """
-        try:
-            origin_config = self.params["demand"][f"origin_{origin_id}"]
-            return DemandConfig(
-                peak_lambda=origin_config.get("peak_lambda", 10.0),
-                base_lambda=origin_config.get("base_lambda", 5.0),
-                seed=self.seed,  # use the seed from the simulation params
-                pattern=origin_config.get('pattern', 'gaussian_peaks'),
-                peak_position=origin_config.get('peak_position', 0.5)
-            )
-        except KeyError:
+        if origin_id not in self.demand_params:
             logger.warning("No demand configuration for origin %s: using the defaults", origin_id)
             return DemandConfig()
+        return DemandConfig.from_params(self.demand_params[origin_id])
 
-    def generate_gaussian_peaks(self, origin_id: int, params=None) -> np.ndarray:
-        """Built-in gaussian peaks demand pattern.
-        
+    def rng(self, origin_id: int) -> np.random.Generator:
+        """Random generator of an origin: reproducible with a seed, independent per origin.
+
         Args:
-            origin_id: ID of the origin node
-            params: Optional parameters (not used in this built-in pattern)
+            origin_id: ID of the origin node.
 
         Returns:
-            np.ndarray: Generated demand array
+            np.random.Generator: a new generator, always the same stream for a given seed.
         """
-        config = self._get_demand_config(origin_id)
-        return self._generate_base_gaussian_pattern(config)
+        return np.random.default_rng(None if self.seed is None else [self.seed, origin_id])
 
-    def generate_constant(self, origin_id: int, params=None) -> np.ndarray:
-        """Built-in constant demand pattern.
-        
+    def generate(self, origin_id: int) -> np.ndarray:
+        """Demand of an origin, with the pattern given in its settings.
+
         Args:
-            origin_id: ID of the origin node
-            params: Optional parameters (not used in this built-in pattern)
-        
+            origin_id: ID of the origin node.
+
         Returns:
-            np.ndarray: Generated demand array
+            np.ndarray: demand per step.
         """
-        config = self._get_demand_config(origin_id)
-        return np.full(self.simulation_steps + 1, config.base_lambda)
+        config = self.config(origin_id)
+        return self.generate_custom(origin_id, config.pattern, config)
 
-    def generate_sudden_demand(self, origin_id: int, params=None) -> np.ndarray:
-        """Built-in sudden demand pattern with configurable parameters.
-        
-        Args:
-            origin_id: ID of the origin node
-            params: Optional parameters (not used in this built-in pattern)
-        
-        Returns:
-            np.ndarray: Generated demand array
-        """
-        config = self._get_demand_config(origin_id)
-
-        # Generate base pattern using shared method
-        demand = self._generate_base_gaussian_pattern(config)
-
-        # Add sudden demand spike
-        sudden_period = np.random.randint(10, 20)
-        start_step = np.random.randint(0, max(1, self.simulation_steps - sudden_period))
-        demand[start_step : start_step + sudden_period] += np.random.randint(20, 50)
-
-        return demand
-
-    def generate_multi_peaks(self, origin_id: int, params=None) -> np.ndarray:
-        """Generate demand pattern with multiple peaks of different values.
-
-        Uses same config as other patterns (base_lambda, peak_lambda). 
-        Randomly generates 2-5 peaks at evenly spaced positions with random
-        multipliers (0.5x-1.5x) applied to peak_lambda.
+    def generate_custom(
+        self, origin_id: int, pattern: str, config: Optional[DemandConfig] = None
+    ) -> np.ndarray:
+        """Demand of an origin with a given pattern.
 
         Args:
-            origin_id: ID of the origin node
-            params: Optional parameters (not used in this built-in pattern)
-        
-        Returns:
-            np.ndarray: Generated demand array
-
-        Example:
-        Configuration in YAML (same as other patterns):
-        ```demand:
-          origin_0:
-            pattern: 'multi_peaks'
-            base_lambda: 5.0
-            peak_lambda: 15.0
-        ```
-        """
-        config = self._get_demand_config(origin_id)
-        t = self.simulation_steps
-
-        # Random number of peaks (1-4)
-        num_peaks = np.random.randint(1, 7)
-
-        # Evenly space peaks across simulation time (avoid edges)
-        positions = np.linspace(t * 0.15, t * 0.85, num_peaks)
-
-        # Random multipliers for each peak (0.5x to 1.5x)
-        multipliers = np.random.uniform(0.5, 1.5, num_peaks)
-
-        # Random widths for each peak (t/30 to t/10)
-        widths = np.random.uniform(t / 30, t / 10, num_peaks)
-
-        # Generate peaks
-        lambda_t = np.full(self.simulation_steps, config.base_lambda, dtype=float)
-        for pos, mult, width in zip(positions, multipliers, widths):
-            peak = (
-                config.peak_lambda
-                * mult
-                * np.exp(-((self.time - pos) ** 2) / (2 * width**2))
-            )
-            lambda_t += peak
-
-        # Only reseed if seed is explicitly provided, otherwise use current random state
-        if self.seed is not None:
-            np.random.seed(self.seed)
-        return np.random.poisson(lam=lambda_t)
-
-    def generate_single_peak(self, origin_id: int, params=None) -> np.ndarray:
-        """Generate demand pattern with a single peak at a configurable position.
-        
-        Uses config.peak_position (0.0-1.0) to determine where the peak occurs
-        in the simulation timeline. This allows different origins to have peaks
-        at different times, creating staggered demand patterns.
-        
-        Args:
-            origin_id: ID of the origin node
-            params: Optional parameters (not used in this built-in pattern)
-        
-        Returns:
-            np.ndarray: Generated demand array
-        
-        Example:
-        Configuration in YAML:
-        ```
-        demand:
-          origin_0:
-            pattern: 'single_peak'
-            base_lambda: 5.0
-            peak_lambda: 15.0
-            peak_position: 0.3  # Peak at 30% of simulation time
-        ```
-        """
-        config = self._get_demand_config(origin_id)
-        t = self.simulation_steps
-        
-        # Calculate center step based on peak_position (0.0-1.0)
-        center_step = t * config.peak_position
-        
-        # Sigma controls the width of the peak (simulation_steps / 10)
-        sigma = t / 10
-        
-        # Generate single Gaussian peak
-        peak = config.peak_lambda * np.exp(-(self.time - center_step)**2 / (2 * sigma**2))
-        lambda_t = config.base_lambda + peak
-        
-        # Only reseed if seed is explicitly provided, otherwise use current random state
-        if self.seed is not None:
-            np.random.seed(self.seed)
-        return np.random.poisson(lam=lambda_t)
-
-    def generate_custom(self, origin_id: int, pattern: str) -> np.ndarray:
-        """Generate demand based on specified pattern name. To use custom patterns, register them first.
-
-        Args:
-            origin_id: ID of the origin node
-            pattern: Name of the pattern to use
+            origin_id: ID of the origin node.
+            pattern: name of a built-in or registered pattern.
+            config: the origin's settings; looked up when not given.
 
         Returns:
-            np.ndarray: Generated demand array
+            np.ndarray: demand per step.
 
         Raises:
-            ValueError: If pattern name is not registered
+            ValueError: if the pattern is not built in or registered.
         """
-        if pattern not in self.demand_patterns:
+        if pattern in self._custom_patterns:
+            return self._custom_patterns[pattern](origin_id, params=self.params)
+        if pattern not in BUILT_IN_PATTERNS:
             raise ValueError(
-                f"Unknown demand pattern: {pattern}. "
-                f"Available patterns: {list(self.demand_patterns.keys())}"
+                f"Unknown demand pattern: {pattern}. Available patterns: {self.pattern_names}"
             )
-        # the argument params is optional for some patterns, it is the params setting in the yaml file
-        return self.demand_patterns[pattern](origin_id, params=self.params)
-
-    def _generate_base_gaussian_pattern(self, config: DemandConfig) -> np.ndarray:
-        """Generate base gaussian pattern - shared by multiple methods.
-        
-        Args:
-            config: DemandConfig object containing parameters for demand generation
-            
-        Returns:
-            np.ndarray: Generated demand array
-        """
-        t = self.simulation_steps
-        morning_peak = config.peak_lambda * np.exp(
-            -((self.time - t / 4) ** 2) / (2 * (t / 20) ** 2)
-        )
-        evening_peak = config.peak_lambda * np.exp(
-            -((self.time - 3 * t / 4) ** 2) / (2 * (t / 20) ** 2)
-        )
-        lambda_t = config.base_lambda + morning_peak + evening_peak
-
-        # Only reseed if seed is explicitly provided, otherwise use current random state
-        if self.seed is not None:
-            np.random.seed(self.seed)
-        return np.random.poisson(lam=lambda_t)
+        config = self.config(origin_id) if config is None else config
+        return BUILT_IN_PATTERNS[pattern](self.simulation_steps, config, self.rng(origin_id))

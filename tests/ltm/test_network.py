@@ -70,7 +70,7 @@ def test_set_demand(network):
         network.set_demand(0, np.ones(11))
 
     network.allocate(10)
-    network.set_demand(0, np.ones(10))  # DemandGenerator-style length is padded
+    network.set_demand(0, np.ones(10))  # a length of simulation_steps is padded
     assert len(network.nodes[0].demand) == 11
     assert network.nodes[0].demand[-1] == 0
 

@@ -356,6 +356,11 @@ class PathFinder:
     def expand_controller_paths(self, current_node: Node, od_pair, max_paths=None) -> list:
         """Expand paths at controller nodes by adding detours through non-path neighbors.
 
+        For every existing path of the OD pair through the controller node, each outgoing
+        neighbor of the node that is not the path's next or previous node starts a detour
+        to the destination (see _detours_from_path). Detours are searched on a graph that
+        steers them away from the existing paths (see _detour_graph).
+
         A detour is skipped when it would revisit a node or when the OD pair already has
         that path, so the new paths are unique and every one counts against max_paths.
 
@@ -367,150 +372,145 @@ class PathFinder:
         Returns:
             list: New paths added for this OD pair
         """
-        current_node_id = current_node.id
-        origin, dest = od_pair
-        paths = self.od_paths[od_pair]
-        new_paths = []
-        seen = {tuple(p) for p in paths}  # existing and accepted paths, to skip duplicates
-
         if max_paths is None:
             max_paths = self.controller_k_paths
 
-        if max_paths <= 0:
-            return new_paths
+        current_node_id = current_node.id
+        origin, dest = od_pair
+        # Nothing to expand at the destination (no downstream), or without budget.
+        if max_paths <= 0 or current_node_id == dest:
+            return []
 
-        # Get all outgoing neighbors of current node
-        all_outgoing_neighbors = set()
-        for link in current_node.outgoing_links:
-            if link.end_node is not None:
-                all_outgoing_neighbors.add(link.end_node)
+        paths = self.od_paths[od_pair]
+        neighbors = {
+            link.end_node for link in current_node.outgoing_links if link.end_node is not None
+        }
+        detour_graph = self._detour_graph(paths, dest)
+        seen = {tuple(p) for p in paths}  # existing and accepted paths, to skip duplicates
 
-        # Create a modified graph that encourages exploration away from existing OD paths
-        # This is computed once per OD pair as it depends only on existing OD paths
-        modified_graph = self.graph.copy()
-
-        # Collect ALL edges used in ANY existing path for this OD pair
-        # and calculate their distance to destination for dynamic penalties
-        all_od_edges = {}  # {(u, v): distance_to_dest}
-        for p in paths:
-            for i in range(len(p) - 1):
-                edge = (p[i], p[i + 1])
-                if edge not in all_od_edges:
-                    # Calculate remaining distance from the end of this edge to destination
-                    try:
-                        dist_to_dest = nx.shortest_path_length(
-                            self.graph, p[i + 1], dest, weight="weight"
-                        )
-                        all_od_edges[edge] = dist_to_dest
-                    except nx.NetworkXNoPath:
-                        all_od_edges[edge] = 0  # Edge already at destination
-
-        if self.detour_exploration_mode == "remove":
-            # Remove already-used edges entirely - forces completely different routes
-            edges_to_remove = []
-            for u, v in all_od_edges.keys():
-                if modified_graph.has_edge(u, v):
-                    edges_to_remove.append((u, v))
-            modified_graph.remove_edges_from(edges_to_remove)
-        else:
-            # Penalize already-used edges with distance-based dynamic factor
-            # Edges farther from destination get higher penalty (more exploration early)
-            # Edges closer to destination get lower penalty (less exploration near end)
-            if all_od_edges:
-                max_dist = max(all_od_edges.values()) if all_od_edges.values() else 1
-
-                for (u, v), dist_to_dest in all_od_edges.items():
-                    if modified_graph.has_edge(u, v):
-                        # Dynamic penalty: scales from base_penalty to base_penalty * detour_penalty_factor
-                        # based on normalized distance to destination
-                        if max_dist > 0:
-                            normalized_dist = dist_to_dest / max_dist
-                            # Penalty ranges from 1.0 (at dest) to detour_penalty_factor (far from dest)
-                            dynamic_penalty = (
-                                1.0
-                                + (self.detour_penalty_factor - 1.0) * normalized_dist
-                            )
-                        else:
-                            dynamic_penalty = self.detour_penalty_factor
-
-                        original_weight = modified_graph[u][v].get("weight", 1)
-                        modified_graph[u][v]["weight"] = (
-                            original_weight * dynamic_penalty
-                        )
-
-        # Process each existing path that contains current node
+        new_paths = []
         for path in paths:
-            try:
-                node_idx = path.index(current_node_id)
-
-                # Skip if this is the destination node (no downstream to expand)
-                if current_node_id == dest:
-                    continue
-
-                # Get the upstream node
-                if current_node_id == origin:
-                    up_node = -1
-                else:
-                    up_node = path[node_idx - 1] if node_idx > 0 else -1
-
-                # Get the on-path downstream node
-                on_path_down = path[node_idx + 1] if node_idx < len(path) - 1 else None
-
-                # Check each outgoing neighbor that's NOT on the current path
-                for neighbor in all_outgoing_neighbors:
-                    if neighbor == on_path_down or neighbor == up_node:
-                        continue  # Skip the already-on-path neighbor
-
-                    # Check if neighbor is already in the prefix (would create immediate loop)
-                    prefix_nodes = set(
-                        path[:node_idx]
-                    )  # Nodes before current_node (not including it)
-                    if neighbor in prefix_nodes:
-                        continue  # Skip - neighbor already visited earlier in path
-
-                    # Several shortest paths from the neighbor to the destination, on the
-                    # penalized graph (encourages real alternatives), in case the shortest
-                    # one creates a loop. Empty when the neighbor cannot reach the destination.
-                    detour_paths = enumerate_shortest_simple_paths(
-                        modified_graph,
-                        neighbor,
-                        dest,
-                        max_paths=self.max_detour_paths,
-                    )
-
-                    prefix_and_current = set(
-                        path[: node_idx + 1]
-                    )  # All nodes up to and including current
-
-                    # Try each detour path and add those that don't create loops
-                    for detour_suffix in detour_paths:
-                        # detour_suffix = [neighbor, ..., dest]: a node after the neighbor
-                        # that is already in prefix + current_node would create a loop
-                        if set(detour_suffix[1:]) & prefix_and_current:
-                            continue
-
-                        # Build concatenated path: prefix + [current_node] + detour_suffix
-                        new_path = path[: node_idx + 1] + detour_suffix
-                        new_path_tuple = tuple(new_path)
-                        if new_path_tuple in seen:
-                            continue
-                        seen.add(new_path_tuple)
-                        new_paths.append(new_path)
-                        if len(new_paths) >= max_paths:
-                            break  # Reached limit for this OD pair
-
-                    if len(new_paths) >= max_paths:
-                        break  # Reached limit, stop exploring neighbors
-
-            except ValueError:
-                # Current node not in this path
+            if current_node_id not in path:
                 continue
-
+            new_paths.extend(
+                self._detours_from_path(
+                    path,
+                    current_node_id,
+                    dest,
+                    neighbors,
+                    detour_graph,
+                    seen,
+                    max_paths=max_paths - len(new_paths),
+                )
+            )
             if len(new_paths) >= max_paths:
-                break  # Reached limit, stop processing paths
+                break  # Reached limit for this OD pair
 
         self.od_paths[od_pair].extend(new_paths)
         self._register_paths(od_pair, new_paths)
+        return new_paths
+
+    def _detour_graph(self, paths, dest) -> nx.DiGraph:
+        """Copy of the graph that steers detour searches away from the given paths.
+
+        Every edge used by the paths is either removed (mode "remove": forces completely
+        different routes) or made longer (mode "penalize"). The penalty grows with the
+        distance from the edge to the destination: from 1 (edge at the destination) to
+        detour_penalty_factor (farthest edge), so detours branch off early rather than
+        near the end.
+
+        Args:
+            paths (list[list[int]]): Existing paths of the OD pair
+            dest (int): Destination node id
+
+        Returns:
+            nx.DiGraph: The modified copy; self.graph is not changed
+        """
+        detour_graph = self.graph.copy()
+
+        # Distance from every node to the destination: one search on the reversed graph.
+        dist_to_dest = nx.single_source_dijkstra_path_length(
+            self.graph.reverse(copy=False), dest, weight="weight"
+        )
+        # Edges used by any path, with the distance from their end to the destination
+        # (0 when the destination cannot be reached from there).
+        used_edges = {}  # {(u, v): distance_to_dest}
+        for p in paths:
+            for edge in zip(p, p[1:]):
+                if edge not in used_edges:
+                    used_edges[edge] = dist_to_dest.get(edge[1], 0)
+
+        if self.detour_exploration_mode == "remove":
+            detour_graph.remove_edges_from(
+                [edge for edge in used_edges if detour_graph.has_edge(*edge)]
+            )
+        elif used_edges:  # "penalize"
+            max_dist = max(used_edges.values())
+            for (u, v), dist in used_edges.items():
+                if not detour_graph.has_edge(u, v):
+                    continue
+                if max_dist > 0:
+                    dynamic_penalty = 1.0 + (self.detour_penalty_factor - 1.0) * dist / max_dist
+                else:
+                    dynamic_penalty = self.detour_penalty_factor
+                original_weight = detour_graph[u][v].get("weight", 1)
+                detour_graph[u][v]["weight"] = original_weight * dynamic_penalty
+        return detour_graph
+
+    def _detours_from_path(
+        self, path, current_node_id, dest, neighbors, detour_graph, seen, max_paths
+    ) -> list:
+        """New paths that follow a path up to the controller node, then take a detour.
+
+        A detour starts at a neighbor of the controller node that is neither the path's
+        next nor previous node nor visited earlier on the path, and follows one of the
+        max_detour_paths shortest paths from that neighbor to the destination on
+        detour_graph. Detours that would revisit a node of the path, or give a path
+        already in seen, are skipped.
+
+        Args:
+            path (list[int]): Existing path through the controller node
+            current_node_id (int): The controller node
+            dest (int): Destination node id
+            neighbors (set[int]): Outgoing neighbors of the controller node
+            detour_graph (nx.DiGraph): Graph to search detours on (see _detour_graph)
+            seen (set[tuple]): Paths of the OD pair so far; new paths are added to it
+            max_paths (int): Maximum number of paths to return
+
+        Returns:
+            list[list[int]]: New paths, at most max_paths
+        """
+        node_idx = path.index(current_node_id)
+        prefix = path[: node_idx + 1]  # path up to and including the controller node
+        prefix_nodes = set(path[:node_idx])  # nodes before the controller node
+        prefix_and_current = set(prefix)
+        up_node = path[node_idx - 1] if node_idx > 0 else -1  # -1: at the origin
+        on_path_down = path[node_idx + 1] if node_idx < len(path) - 1 else None
+
+        new_paths = []
+        for neighbor in neighbors:
+            # Skip the on-path neighbors, and neighbors visited earlier (immediate loop)
+            if neighbor == on_path_down or neighbor == up_node or neighbor in prefix_nodes:
+                continue
+
+            # Several shortest paths from the neighbor to the destination, in case the
+            # shortest one creates a loop. Empty when the neighbor cannot reach it.
+            detour_paths = enumerate_shortest_simple_paths(
+                detour_graph, neighbor, dest, max_paths=self.max_detour_paths
+            )
+            for detour_suffix in detour_paths:
+                # detour_suffix = [neighbor, ..., dest]: a node after the neighbor that
+                # is already in prefix + current_node would create a loop
+                if set(detour_suffix[1:]) & prefix_and_current:
+                    continue
+                new_path = prefix + detour_suffix
+                new_path_tuple = tuple(new_path)
+                if new_path_tuple in seen:
+                    continue
+                seen.add(new_path_tuple)
+                new_paths.append(new_path)
+                if len(new_paths) >= max_paths:
+                    return new_paths
         return new_paths
 
     def calculate_turn_probabilities(self, current_node) -> None:

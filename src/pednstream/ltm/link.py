@@ -403,6 +403,28 @@ class Link(BaseLink):
         """Density used by the flow model at a time step."""
         pass
 
+    def normalized_density(self, time_step: int) -> float:
+        """Congestion of the link for route choice, from 0 to 1.
+
+        0 up to the critical density, rising linearly to 1 at the jam density.
+        """
+        return max(self.get_density(time_step) - self.k_critical, 0.0) / (
+            self.k_jam - self.k_critical
+        )
+
+    def receiving_capacity(self, time_step: int) -> float:
+        """Receiving flow at a time step, for route choice.
+
+        Before the receiving flow has been computed (it is -1), the free-flow capacity of
+        the back gate.
+        """
+        capacity = self.receiving_flow[time_step]
+        if capacity < 0:
+            capacity = (
+                self.back_gate_width * self.free_flow_speed * self.k_critical * self.unit_time
+            )
+        return capacity
+
     @abstractmethod
     def _fd_speed(self, time_step: int) -> float:
         """Speed from the fundamental diagram at a time step."""
@@ -556,6 +578,11 @@ class VirtualLink(BaseLink):
     It only carries flows; it has no geometry or speed. The demand profile lives on the
     node (see Network.set_demand).
     """
+
+    # Route-choice values for a turn onto a virtual link (towards the destination):
+    # never congested, nominal capacity.
+    ROUTE_CHOICE_DENSITY = 0.0
+    ROUTE_CHOICE_CAPACITY = 100.0
 
     def __init__(self, config: LinkConfig) -> None:
         """Initializes a Virtual link with specific configurations."""

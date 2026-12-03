@@ -77,19 +77,24 @@ network:
   origin_nodes: [1]
   destination_nodes: [5]
 simulation:
+  seed: 42
   unit_time: 10
   simulation_steps: 500
-  default_link:
-    length: 50
-    width: 1
-    free_flow_speed: 1.5
-    k_critical: 2
-    k_jam: 6
+default_link:
+  length: 50
+  width: 1
+  free_flow_speed: 1.5
+  k_critical: 2
+  k_jam: 6
 demand:
-  origin_0:
+  origin_1:
     peak_lambda: 15
     base_lambda: 5
 ```
+
+Set `simulation.seed` to reuse the same random sequence for built-in demand,
+routing, and link updates with the same simulation inputs. Custom demand
+functions that draw random values manage their own random state.
 
 ## Example Scenarios
 

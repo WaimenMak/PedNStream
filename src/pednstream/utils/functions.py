@@ -121,7 +121,15 @@ def cal_link_flow_kv(density, v):
 
 class BiDirectionalFd:
     def __init__(
-        self, v_f, k_critical, k_jam, model_type="yperman", bi_factor=1.5, noise_std=0
+        self,
+        v_f,
+        k_critical,
+        k_jam,
+        model_type="yperman",
+        bi_factor=1.5,
+        noise_std=0,
+        *,
+        rng=None,
     ):
         self.v_f, self.k_critical, self.k_jam, self.bi_factor = (
             v_f,
@@ -134,6 +142,7 @@ class BiDirectionalFd:
         self.gamma = self.u0 * self.k_critical
 
         self.noise_std = noise_std
+        self._rng = rng
 
     def __call__(self, k_self, k_opp):
         # TODO: fix unbound v
@@ -164,5 +173,6 @@ class BiDirectionalFd:
             raise ValueError(f"Unknown model type: {self.model_type}")
 
         if self.noise_std > 0:
-            v += np.random.normal(0, self.noise_std)
+            rng = self._rng if self._rng is not None else np.random
+            v += rng.normal(0, self.noise_std)
         return max(0, v)

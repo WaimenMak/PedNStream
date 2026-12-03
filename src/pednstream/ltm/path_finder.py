@@ -158,6 +158,8 @@ class PathFinder:
         controller_nodes=None,
         controller_links=None,
         logger=None,
+        *,
+        rng=None,
     ):
         self.od_paths = {}  # {(origin, dest): [path1, path2, ...]}
         self.graph = self._create_graph(links)
@@ -170,6 +172,7 @@ class PathFinder:
         self._link_density_cache = {}  # {(node_id, down_node): normalized_density}
         self._link_capacity_cache = {}  # {(node_id, down_node): capacity}
         self.logger = logger
+        self._rng = rng
 
         # Get parameters from config or use defaults
         path_params = params.get("path_finder", {}) if params else {}
@@ -182,7 +185,8 @@ class PathFinder:
         self.std_dev = path_params.get(
             "std_dev", 0
         )  # standard deviation of the normal distribution
-        self.epsilon = np.random.normal(
+        rng = self._rng if self._rng is not None else np.random
+        self.epsilon = rng.normal(
             0, self.std_dev
         )  # random variable in the utility function follow the normal distribution
         self.k_paths = path_params.get("k_paths", 3)
@@ -657,6 +661,7 @@ class PathFinder:
         omega = self.omega
         neg_temp = -self.temp
         std_dev = self.std_dev
+        rng = self._rng if self._rng is not None else np.random
         od_probs = node.node_turn_probs[od_pair]
 
         for up_node, down_nodes in node.turns_distances[od_pair].items():
@@ -688,7 +693,7 @@ class PathFinder:
 
             # Pre-generate noise if needed
             if std_dev != 0:
-                noise = np.random.normal(0, std_dev, n)
+                noise = rng.normal(0, std_dev, n)
             else:
                 noise = None
 

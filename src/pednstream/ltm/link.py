@@ -36,7 +36,15 @@ class Link(BaseLink):
     """Physical link with full traffic dynamics"""
 
     def __init__(
-        self, link_id, start_node, end_node, simulation_steps, unit_time, **kwargs
+        self,
+        link_id,
+        start_node,
+        end_node,
+        simulation_steps,
+        unit_time,
+        *,
+        rng=None,
+        **kwargs,
     ):
         """
         Initialize a Link with parameters from kwargs
@@ -57,6 +65,7 @@ class Link(BaseLink):
             - exponent: for the releasing factor, default 1
         """
         super().__init__(link_id, start_node, end_node, simulation_steps)
+        self._rng = rng
 
         # Physical attributes
         self.length = kwargs["length"]
@@ -88,6 +97,7 @@ class Link(BaseLink):
             bi_factor=kwargs.get("bi_factor", 1),
             model_type=kwargs.get("fd_type", "yperman"),
             noise_std=kwargs.get("speed_noise_std", 0),
+            rng=rng,
         )
 
         self.exponent = (
@@ -271,6 +281,7 @@ class Link(BaseLink):
             # TODO: fix the flow release logic: if sending flow >0, then use diffusion flow
 
         """ The purpose is to mitigate the maximum sending flow to avoid unrealistic high flow (Added)"""
+        rng = self._rng if self._rng is not None else np.random
         original_sending_flow = sending_flow
         if sending_flow > 0:
             releasing_factor = np.clip(density / self.k_jam, 0, 1)
@@ -293,13 +304,13 @@ class Link(BaseLink):
 
                 else:  # Prevent maximum flow when the inflow is 0, therefore duffusion flow is 0
                     num_passing_peds = int(np.floor(sending_flow))
-                    num_leave = np.random.binomial(
+                    num_leave = rng.binomial(
                         n=num_passing_peds, p=releasing_prob
                     )  # 70% of the people will leave
                     sending_flow = num_leave
             else:
                 num_passing_peds = int(np.floor(sending_flow))
-                num_leave = np.random.binomial(
+                num_leave = rng.binomial(
                     n=num_passing_peds, p=releasing_prob
                 )  # 70% of the people will leave
                 sending_flow = num_leave
@@ -314,7 +325,7 @@ class Link(BaseLink):
             potential_leavers = int(np.floor(sending_flow))
             # Each pedestrian has an independent probability of staying for an "activity".
             # We use a binomial distribution to find out how many stay.
-            num_staying = np.random.binomial(
+            num_staying = rng.binomial(
                 n=potential_leavers, p=self.activity_probability
             )
             # Reduce the sending flow by the number of people who decided to stay
@@ -342,7 +353,8 @@ class Link(BaseLink):
         # TODO: is using length the correct way to calculate receiving flow?
         tau_shockwave = round(self.length / (self.shockwave_speed * self.unit_time))
         reverse_peds = self.reverse_link.num_pedestrians[time_step]
-        reverse_peds_rand = np.random.binomial(n=reverse_peds, p=0.9)
+        rng = self._rng if self._rng is not None else np.random
+        reverse_peds_rand = rng.binomial(n=reverse_peds, p=0.9)
 
         if time_step + 1 - tau_shockwave < 0:
             receiving_flow_boundary = self.k_jam * self.area - reverse_peds_rand

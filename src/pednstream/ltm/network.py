@@ -76,6 +76,8 @@ class Network:
         self.nodes = {}
         self.links = {}  # key is tuple(start_node_id, end_node_id)
         self.params = params  # already contains default link parameters, simulation steps, unit time, link specific params and demand params
+        seed = params.get("seed")
+        self._rng = np.random.RandomState(seed) if seed is not None else None
         self.simulation_steps = params["simulation_steps"]
         self.unit_time = params["unit_time"]
         self.destination_nodes = destination_nodes
@@ -90,7 +92,7 @@ class Network:
 
         # Initialize demand generator with passed logger
         self.demand_generator = DemandGenerator(
-            self.simulation_steps, params, self.logger if self.verbose else None
+            self.simulation_steps, params, self.logger, rng=self._rng
         )
 
         if demand_pattern:
@@ -144,6 +146,7 @@ class Network:
                 controller_nodes=self.controller_nodes,
                 controller_links=self.controller_links,
                 logger=self.logger if self.verbose else None,
+                rng=self._rng,
             )  # Pass params and logger here
             self.path_finder.find_od_paths(
                 od_pairs=self.od_manager.od_flows.keys(), nodes=self.nodes
@@ -278,6 +281,7 @@ class Network:
                             self.nodes[j],
                             self.simulation_steps,
                             self.unit_time,
+                            rng=self._rng,
                             **link_params,
                         )
                         reverse_link = Separator(
@@ -286,6 +290,7 @@ class Network:
                             node,
                             self.simulation_steps,
                             self.unit_time,
+                            rng=self._rng,
                             **link_params,
                         )
                     elif link_type == "gate":
@@ -295,12 +300,20 @@ class Network:
                             self.nodes[j],
                             self.simulation_steps,
                             self.unit_time,
+                            rng=self._rng,
                             **link_params,
                         )
                         # Create a copy of link_params for reverse link and swap front/back gate widths
                         reverse_link_params = link_params.copy()
-                        reverse_link = Link(f"{j}_{i}", self.nodes[j], node, 
-                                          self.simulation_steps, self.unit_time, **reverse_link_params)
+                        reverse_link = Link(
+                            f"{j}_{i}",
+                            self.nodes[j],
+                            node,
+                            self.simulation_steps,
+                            self.unit_time,
+                            rng=self._rng,
+                            **reverse_link_params,
+                        )
                     else:
                         raise ValueError(f"Invalid controller type: {link_type}")
 

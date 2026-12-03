@@ -10,7 +10,6 @@ class DemandConfig:
 
     peak_lambda: float = 10.0
     base_lambda: float = 5.0
-    seed: int = 42
     pattern: str = 'gaussian_peaks'
     peak_position: float = 0.5  # Position of peak in simulation (0.0-1.0)
 
@@ -73,14 +72,17 @@ class DemandGenerator:
     Generate demand patterns for origin nodes.
     """
 
-    def __init__(self, simulation_steps: int, params: dict, logger: logging.Logger):
+    def __init__(
+        self, simulation_steps: int, params: dict, logger: logging.Logger, *, rng=None
+    ):
         self.logger = logger
         self.simulation_steps = simulation_steps
         self.params = params
         self.time = np.arange(simulation_steps)
-        self.seed = params.get(
-            "seed", None
-        )  # the seed from the simulation params, can be None
+        seed = params.get("seed")
+        if rng is None and seed is not None:
+            rng = np.random.RandomState(seed)
+        self._rng = rng
 
         # Dictionary to store built-in and custom demand patterns
         self.demand_patterns: Dict[str, Callable] = {
@@ -110,7 +112,6 @@ class DemandGenerator:
             return DemandConfig(
                 peak_lambda=origin_config.get("peak_lambda", 10.0),
                 base_lambda=origin_config.get("base_lambda", 5.0),
-                seed=self.seed,  # use the seed from the simulation params
                 pattern=origin_config.get('pattern', 'gaussian_peaks'),
                 peak_position=origin_config.get('peak_position', 0.5)
             )
@@ -139,9 +140,10 @@ class DemandGenerator:
         demand = self._generate_base_gaussian_pattern(config)
 
         # Add sudden demand spike
-        sudden_period = np.random.randint(10, 20)
-        start_step = np.random.randint(0, max(1, self.simulation_steps - sudden_period))
-        demand[start_step : start_step + sudden_period] += np.random.randint(20, 50)
+        rng = self._rng if self._rng is not None else np.random
+        sudden_period = rng.randint(10, 20)
+        start_step = rng.randint(0, max(1, self.simulation_steps - sudden_period))
+        demand[start_step : start_step + sudden_period] += rng.randint(20, 50)
 
         return demand
 
@@ -150,7 +152,7 @@ class DemandGenerator:
         Generate demand pattern with multiple peaks of different values.
         Uses same config as other patterns (base_lambda, peak_lambda).
 
-        Randomly generates 2-5 peaks at evenly spaced positions with random
+        Randomly generates 1-6 peaks at evenly spaced positions with random
         multipliers (0.5x-1.5x) applied to peak_lambda.
 
         Configuration in YAML (same as other patterns):
@@ -162,18 +164,18 @@ class DemandGenerator:
         """
         config = self._get_demand_config(origin_id)
         t = self.simulation_steps
+        rng = self._rng if self._rng is not None else np.random
 
-        # Random number of peaks (1-4)
-        num_peaks = np.random.randint(1, 7)
+        num_peaks = rng.randint(1, 7)
 
         # Evenly space peaks across simulation time (avoid edges)
         positions = np.linspace(t * 0.15, t * 0.85, num_peaks)
 
         # Random multipliers for each peak (0.5x to 1.5x)
-        multipliers = np.random.uniform(0.5, 1.5, num_peaks)
+        multipliers = rng.uniform(0.5, 1.5, num_peaks)
 
         # Random widths for each peak (t/30 to t/10)
-        widths = np.random.uniform(t / 30, t / 10, num_peaks)
+        widths = rng.uniform(t / 30, t / 10, num_peaks)
 
         # Generate peaks
         lambda_t = np.full(self.simulation_steps, config.base_lambda, dtype=float)
@@ -185,10 +187,7 @@ class DemandGenerator:
             )
             lambda_t += peak
 
-        # Only reseed if seed is explicitly provided, otherwise use current random state
-        if self.seed is not None:
-            np.random.seed(self.seed)
-        return np.random.poisson(lam=lambda_t)
+        return rng.poisson(lam=lambda_t)
 
     def generate_single_peak(self, origin_id: int, params=None) -> np.ndarray:
         """
@@ -219,10 +218,8 @@ class DemandGenerator:
         peak = config.peak_lambda * np.exp(-(self.time - center_step)**2 / (2 * sigma**2))
         lambda_t = config.base_lambda + peak
         
-        # Only reseed if seed is explicitly provided, otherwise use current random state
-        if self.seed is not None:
-            np.random.seed(self.seed)
-        return np.random.poisson(lam=lambda_t)
+        rng = self._rng if self._rng is not None else np.random
+        return rng.poisson(lam=lambda_t)
 
     def generate_custom(self, origin_id: int, pattern: str) -> np.ndarray:
         """
@@ -257,7 +254,5 @@ class DemandGenerator:
         )
         lambda_t = config.base_lambda + morning_peak + evening_peak
 
-        # Only reseed if seed is explicitly provided, otherwise use current random state
-        if self.seed is not None:
-            np.random.seed(self.seed)
-        return np.random.poisson(lam=lambda_t)
+        rng = self._rng if self._rng is not None else np.random
+        return rng.poisson(lam=lambda_t)

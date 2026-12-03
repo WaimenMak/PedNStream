@@ -109,6 +109,16 @@ class Node:
         return len(self.outgoing_links)
 
     @property
+    def is_intersection(self) -> bool:
+        """Whether pedestrians choose between routes here (more than two incoming links).
+
+        Links come in pairs (one per direction) and origin/destination nodes add a pair of
+        virtual links, so a node with at most two incoming links has a single onward link
+        from each upstream link: there is nothing to choose.
+        """
+        return self.source_num > 2
+
+    @property
     def edge_num(self) -> int:
         """Number of turning edges (excludes U-turn from each source)."""
         return self.dest_num * self.source_num - self.source_num
@@ -218,29 +228,13 @@ class Node:
                 for down_node in down_nodes:
                     link = self.get_outgoing_link_to(down_node)
                     if link is not None:
-                        densities.append(
-                            np.maximum(
-                                link.get_density(max(0, time_step - 1))
-                                - link.k_critical,
-                                0,
-                            )
-                            / (link.k_jam - link.k_critical)
-                        )
-                        capacity = link.receiving_flow[
-                            max(0, time_step - 2)
-                        ]  # -2 steps is the most recent, the capacity of -1 step is -1 by default
-                        capacities.append(
-                            capacity
-                            if capacity >= 0
-                            else link.back_gate_width
-                            * link.free_flow_speed
-                            * link.k_critical
-                            * link.unit_time
-                        )
+                        densities.append(link.normalized_density(max(0, time_step - 1)))
+                        # -2 steps is the most recent, the capacity of -1 step is -1 by default
+                        capacities.append(link.receiving_capacity(max(0, time_step - 2)))
                     else:
                         # this is the case of origin/destination nodes, with down node id -1
-                        densities.append(0)
-                        capacities.append(100)
+                        densities.append(VirtualLink.ROUTE_CHOICE_DENSITY)
+                        capacities.append(VirtualLink.ROUTE_CHOICE_CAPACITY)
 
                 norm_densities = np.array(densities)
                 if std_dev == 0:

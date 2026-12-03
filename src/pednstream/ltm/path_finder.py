@@ -9,11 +9,20 @@ from pednstream.ltm.node import Node
 
 logger = logging.getLogger(__name__)
 
-
-def k_shortest_paths(graph, origin, dest, k):
-    """
-    Find k shortest paths using Yen's algorithm with priority queue.
+def k_shortest_paths(graph, origin, dest, k) -> list:
+    """Find k shortest paths using Yen's algorithm with priority queue.
+    
     Slower than the enumerate_all_simple_paths function.
+    
+    Args:
+        graph (nx.DiGraph): Directed graph.
+        origin (int): Source node id.
+        dest (int): Target node id.
+        k (int): Number of shortest paths to find.
+
+    Returns:
+        list[list[int]]: List of paths (each path is a list of node ids).
+    
     """
     # Initialize
     A = []  # List of shortest paths found
@@ -120,9 +129,8 @@ def k_shortest_paths(graph, origin, dest, k):
     return [path for _, path in A]
 
 
-def enumerate_shortest_simple_paths(graph, origin, dest, max_paths=None):
-    """
-    Enumerate all simple paths from origin to dest. This method is used when generating the paths between O-D pairs, and expanding paths at controller nodes.
+def enumerate_shortest_simple_paths(graph, origin, dest, max_paths=None) -> list:
+    """Enumerate all simple paths from origin to destination. This method is used when generating the paths between O-D pairs, and expanding paths at controller nodes.
 
     Args:
         graph (nx.DiGraph): Directed graph.
@@ -152,7 +160,7 @@ def enumerate_shortest_simple_paths(graph, origin, dest, max_paths=None):
 
 
 class PathFinder:
-    """Handles path finding and path-related operations"""
+    """Handles path finding and path-related operations."""
 
     def __init__(
         self,
@@ -161,6 +169,15 @@ class PathFinder:
         controller_nodes=None,
         controller_links=None,
     ):
+        """Initialize the PathFinder with network links and parameters.
+        
+        Args:
+            links (dict): Dictionary of links {(start_node, end_node): Link}.
+            params (dict, optional): Configuration parameters for path finding.
+            controller_nodes (list, optional): List of controller node IDs.
+            controller_links (list, optional): List of controller link IDs.
+        
+        """
         self.od_paths = {}  # {(origin, dest): [path1, path2, ...]}
         self.graph = self._create_graph(links)
         self.links = links
@@ -203,8 +220,16 @@ class PathFinder:
         self.detour_penalty_factor = 2  # Weight multiplier for penalized edges
         self.max_detour_paths = 3  # Maximum alternative paths to try per neighbor
 
-    def _create_graph(self, links, time_step=0):
-        """Convert network to NetworkX graph"""
+    def _create_graph(self, links, time_step=0) -> nx.DiGraph:
+        """Convert network to NetworkX graph.
+        
+        Args:
+            links (dict): Dictionary of links {(start_node, end_node): Link}.
+            time_step (int): Current time step for link attributes (density, flow).
+
+        Returns:
+            nx.DiGraph: Directed graph with link weights and attributes.
+        """
         G = nx.DiGraph()
         for (start, end), link in links.items():
             G.add_edge(
@@ -215,10 +240,12 @@ class PathFinder:
             )
         return G
 
-    def is_controller_node(self, node_id):
-        """
+    def is_controller_node(self, node_id) -> bool:
+        """Check if a node is a controller node.
+
         Args:
             node_id: Node ID to check
+        
         Returns:
             bool: True if node is a controller
         """
@@ -230,9 +257,13 @@ class PathFinder:
 
         return True
 
-    def find_od_paths(self, od_pairs, nodes):
-        """Find k shortest paths and track which nodes and their OD pairs"""
+    def find_od_paths(self, od_pairs, nodes) -> None:
+        """Find k shortest paths and track which nodes and their OD pairs.
 
+        Args:
+            od_pairs (list): List of (origin, destination)
+            nodes (dict): Dictionary of Node instances {node_id: Node}
+        """
         for origin, dest in od_pairs:
             try:
                 # paths = k_shortest_paths(self.graph, origin, dest, k=self.k_paths)
@@ -275,8 +306,12 @@ class PathFinder:
         self.calculate_all_turn_probs(nodes=nodes)
 
     @staticmethod
-    def check_if_paths_are_different(od_paths):
-        """Check if the paths of a od pair are all different"""
+    def check_if_paths_are_different(od_paths)-> None:
+        """Check if the paths of a OD pair are all different.
+        
+        Args:
+            od_paths (dict): Dictionary of OD pairs to their paths {(origin, dest): [path1, path2, ...]}
+        """
         # check if the paths of a od pair are all different
         for od_pair, paths in od_paths.items():
 
@@ -293,16 +328,27 @@ class PathFinder:
                 logger.debug("Removed %d duplicate path(s) for OD %s", dup_count, od_pair)
                 od_paths[od_pair] = [list(p) for p in unique]
 
-    def calculate_all_turn_probs(self, nodes):
-        """Calculate and store turn probabilities for all nodes in paths"""
+    def calculate_all_turn_probs(self, nodes) -> None:
+        """Calculate and store turn probabilities for all nodes in paths.
+        
+        Args:
+            nodes (dict): Dictionary of Node instances {node_id: Node}
+        """
         # self.node_turn_probs = {}
         for node_id in self.nodes_in_paths:
             if nodes[node_id].source_num > 2:  # only process intersection nodes
                 self.calculate_turn_probabilities(nodes[node_id])
         self._initialized = True
 
-    def get_path_attributes(self, path):
-        """Calculate path attributes"""
+    def get_path_attributes(self, path) -> dict:
+        """Calculate path attributes.
+        
+        Args:
+            path (list): List of node IDs representing the path
+
+        Returns:
+            dict: Dictionary with path attributes (length, free_flow_time)
+        """
         length = 0
         free_flow_time = 0
 
@@ -313,9 +359,8 @@ class PathFinder:
 
         return {"length": length, "free_flow_time": free_flow_time}
 
-    def calculate_path_distance(self, path, start_idx=0):
-        """
-        Calculate path distance from a given point to the destination.
+    def calculate_path_distance(self, path, start_idx=0)-> float:
+        """Calculate path distance from a given point to the destination.
 
         Args:
             path: List of node IDs representing the path
@@ -331,10 +376,10 @@ class PathFinder:
                 distance += link["weight"]
         return distance
 
-    def expand_controller_paths(self, current_node: Node, od_pair, max_paths=None):
-        """
-        Expand paths at controller nodes by adding detours through non-path neighbors. If path
-        already exist in original routes skip it.
+    def expand_controller_paths(self, current_node: Node, od_pair, max_paths=None) -> list:
+        """Expand paths at controller nodes by adding detours through non-path neighbors.
+
+        If path already exist in original routes skip it.
 
         Args:
             current_node: The controller node
@@ -519,8 +564,14 @@ class PathFinder:
 
         return new_paths
 
-    def calculate_turn_probabilities(self, current_node):
-        """Calculate turn probabilities including special cases for origin/destination nodes, this function is called only once at the initialization of the simulation"""
+    def calculate_turn_probabilities(self, current_node) -> None:
+        """Calculate turn probabilities including special cases for origin/destination nodes.
+
+        This function is called only once at the initialization of the simulation
+        
+        Args:
+            current_node: Node instance for which to calculate turn probabilities
+        """
         # node = self.graph.nodes[current_node]
         current_node_id = current_node.id
         relevant_od_pairs = self.node_to_od_pairs.get(current_node_id, set())
@@ -599,12 +650,15 @@ class PathFinder:
                 std_dev=self.std_dev,
             )  # this is the first time we calculate the turn probabilities, so we can use time_step=0
 
-    def _cache_link_attributes(self, time_step):
+    def _cache_link_attributes(self, time_step) -> None:
         """Cache link density and capacity data for the current timestep.
 
         Called once per timestep before processing any nodes, so that
         update_node_turn_probs can look up pre-computed values instead of
         redundantly querying link objects across OD pairs.
+
+        Args:
+            time_step (int): Current simulation timestep
         """
         if self._link_cache_step == time_step:
             return  # already cached for this step
@@ -635,13 +689,20 @@ class PathFinder:
 
         self._link_cache_step = time_step
 
-    def update_node_turn_probs(self, node, od_pair, time_step):
+    def update_node_turn_probs(self, node, od_pair, time_step) -> dict:
         """Update the turn probabilities for the node, P(down|up,od).
 
-        Optimized to use:
-        - Cached link attributes (density/capacity) to avoid redundant lookups
-        - math.exp instead of np.exp for tiny arrays (2-3 elements)
-        - Direct dict assignment instead of dict(zip(...)) allocation
+        This is optimized to use: Cached link attributes (density/capacity) to avoid redundant lookups.
+        math.exp instead of np.exp for tiny arrays (2-3 elements).
+        Direct dict assignment instead of dict(zip(...)) allocation
+
+        Args:
+            node: Node instance for which to update turn probabilities
+            od_pair: (origin, destination) tuple
+            time_step: Current simulation timestep
+
+        Returns:
+            dict: Updated turn probabilities for the node, P(down|up,od)
         """
         # current_turn_probs_step is pre-initialized in Node.__init__
         # Reuse the probabilities within the same timestep so one choice set
@@ -806,14 +867,18 @@ class PathFinder:
         return turning_fractions
 
     @staticmethod
-    def check_fractions(node):
+    def check_fractions(node) -> bool:
         """Delegate turning fraction validation to the node."""
         return node.check_fractions()
 
-    def _ensure_od_flow_cache(self, time_step: int, od_manager):
+    def _ensure_od_flow_cache(self, time_step: int, od_manager) -> None:
         """Pre-fetch all OD flows for the current timestep to avoid per-call overhead.
 
         This cache is shared across all nodes processed in the same timestep.
+        
+        Args:
+            time_step (int): Current simulation timestep
+            od_manager: ODManager instance to fetch OD flows
         """
         if not hasattr(self, '_od_cache_step') or self._od_cache_step != time_step:
             self._od_manager_cache = {}

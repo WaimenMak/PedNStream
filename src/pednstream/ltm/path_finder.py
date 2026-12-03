@@ -1,3 +1,5 @@
+"""Route choice: OD paths, detours at controller nodes, turn probabilities and turning fractions."""
+
 import logging
 import math
 
@@ -5,6 +7,7 @@ import networkx as nx
 import numpy as np
 from collections import defaultdict
 from heapq import heappush, heappop
+from pednstream.ltm.link import VirtualLink
 from pednstream.ltm.node import Node
 
 logger = logging.getLogger(__name__)
@@ -12,7 +15,7 @@ logger = logging.getLogger(__name__)
 def k_shortest_paths(graph, origin, dest, k) -> list:
     """Find k shortest paths using Yen's algorithm with priority queue.
     
-    Slower than the enumerate_all_simple_paths function.
+    Slower than the enumerate_shortest_simple_paths function.
     
     Args:
         graph (nx.DiGraph): Directed graph.
@@ -130,32 +133,32 @@ def k_shortest_paths(graph, origin, dest, k) -> list:
 
 
 def enumerate_shortest_simple_paths(graph, origin, dest, max_paths=None) -> list:
-    """Enumerate all simple paths from origin to destination. This method is used when generating the paths between O-D pairs, and expanding paths at controller nodes.
+    """Return the shortest simple paths from origin to destination, shortest first.
+
+    Used to generate the paths of the OD pairs and the detours at controller nodes.
 
     Args:
-        graph (nx.DiGraph): Directed graph.
+        graph (nx.DiGraph): Directed graph, edge lengths in the "weight" attribute.
         origin (int): Source node id.
         dest (int): Target node id.
-        cutoff (int, optional): Maximum path length (number of nodes) to consider.
-        max_paths (int, optional): Maximum number of paths to return (early stop).
+        max_paths (int, optional): Maximum number of paths to return. Without it every
+            simple path is enumerated, which can be exponential in the graph size.
 
     Returns:
-        list[list[int]]: List of paths (each path is a list of node ids).
-
-    Notes:
-        - Enumerating all simple paths can be exponential; use cutoff/max_paths to bound.
+        list[list[int]]: List of paths (each path is a list of node ids); empty when the
+        destination cannot be reached.
     """
-    try:
-        paths_iter = nx.shortest_simple_paths(graph, origin, dest, weight="weight")
-    except Exception:
-        return []
-
     paths = []
-    for path in paths_iter:
-        paths.append(path)
-        if max_paths is not None and len(paths) >= max_paths:
-            # print(f"Early stopping: Found {len(paths)} paths")
-            break
+    # shortest_simple_paths is a generator: NetworkXNoPath is raised while iterating.
+    # NodeNotFound (an unknown origin or destination) is left to propagate.
+    try:
+        for path in nx.shortest_simple_paths(graph, origin, dest, weight="weight"):
+            paths.append(path)
+            if max_paths is not None and len(paths) >= max_paths:
+                # print(f"Early stopping: Found {len(paths)} paths")
+                break
+    except nx.NetworkXNoPath:
+        return []
     return paths
 
 
@@ -174,7 +177,8 @@ class PathFinder:
         Args:
             links (dict): Dictionary of links {(start_node, end_node): Link}.
             params (dict, optional): Configuration parameters for path finding.
-            controller_nodes (list, optional): List of controller node IDs.
+            controller_nodes (Iterable[int], optional): Controller node IDs, where detour
+                paths are added (see expand_controller_paths).
             controller_links (list, optional): List of controller link IDs.
         
         """
@@ -182,12 +186,13 @@ class PathFinder:
         self.graph = self._create_graph(links)
         self.links = links
         self.nodes_in_paths = set()
-        self.node_turn_probs = {}  # {node_id: {(o,d): {(up_node, down_node): probability}}}
         self.node_to_od_pairs = {}  # {node_id: set((o1,d1), (o2,d2), ...)}, to get the relevant od pairs for the node
         self._initialized = False  # Add initialization flag
         self._link_cache_step = -1  # Last timestep for which link cache was built
         self._link_density_cache = {}  # {(node_id, down_node): normalized_density}
         self._link_capacity_cache = {}  # {(node_id, down_node): capacity}
+        self._od_cache_step = -1  # Last timestep for which the OD flow cache was built
+        self._od_manager_cache = {}  # {(origin, dest): flow}
 
         # Get parameters from config or use defaults
         path_params = params.get("path_finder", {}) if params else {}
@@ -199,7 +204,7 @@ class PathFinder:
         self.omega = path_params.get("omega", 0.05)  # capacity weight
         self.std_dev = path_params.get(
             "std_dev", 0
-        )  # standard deviation of the normal distribution
+        )  # standard deviation of the noise in the turn utilities
         self.epsilon = np.random.normal(
             0, self.std_dev
         )  # random variable in the utility function follow the normal distribution
@@ -220,24 +225,18 @@ class PathFinder:
         self.detour_penalty_factor = 2  # Weight multiplier for penalized edges
         self.max_detour_paths = 3  # Maximum alternative paths to try per neighbor
 
-    def _create_graph(self, links, time_step=0) -> nx.DiGraph:
+    def _create_graph(self, links) -> nx.DiGraph:
         """Convert network to NetworkX graph.
-        
+
         Args:
             links (dict): Dictionary of links {(start_node, end_node): Link}.
-            time_step (int): Current time step for link attributes (density, flow).
 
         Returns:
-            nx.DiGraph: Directed graph with link weights and attributes.
+            nx.DiGraph: Directed graph, link lengths in the "weight" edge attribute.
         """
         G = nx.DiGraph()
         for (start, end), link in links.items():
-            G.add_edge(
-                start,
-                end,
-                weight=link.length,
-                num_pedestrians=link.num_pedestrians[time_step],
-            )
+            G.add_edge(start, end, weight=link.length)
         return G
 
     def is_controller_node(self, node_id) -> bool:
@@ -265,30 +264,21 @@ class PathFinder:
             nodes (dict): Dictionary of Node instances {node_id: Node}
         """
         for origin, dest in od_pairs:
-            try:
-                # paths = k_shortest_paths(self.graph, origin, dest, k=self.k_paths)
-                paths = enumerate_shortest_simple_paths(
-                    self.graph, origin, dest, max_paths=self.k_paths
-                )
-                self.od_paths[(origin, dest)] = paths
-
-                # Record which nodes are used in this OD pair
-                for path in paths:
-                    for node in path:
-                        self.nodes_in_paths.add(node)
-                        if node not in self.node_to_od_pairs:
-                            self.node_to_od_pairs[node] = set()
-                        self.node_to_od_pairs[node].add((origin, dest))
-
-            except nx.NetworkXNoPath:
+            # paths = k_shortest_paths(self.graph, origin, dest, k=self.k_paths)
+            paths = enumerate_shortest_simple_paths(
+                self.graph, origin, dest, max_paths=self.k_paths
+            )
+            if not paths:
                 logger.warning("No path found between %s and %s", origin, dest)
-                self.od_paths[(origin, dest)] = []
+            self.od_paths[(origin, dest)] = paths
+            self._register_paths((origin, dest), paths)
 
         # expand the paths at controller nodes
         if not self._initialized and self.controllers_enabled:
             for node in self.controller_nodes:
                 total_paths_added = 0
-                for od_pair in self.node_to_od_pairs[node]:
+                # A controller on no OD path has nothing to expand.
+                for od_pair in self.node_to_od_pairs.get(node, ()):
                     remaining_budget = self.controller_k_paths - total_paths_added
                     if remaining_budget <= 0:
                         break  # Reached limit for this controller node
@@ -301,32 +291,20 @@ class PathFinder:
                         "Controller node %s: added %d detour path(s) for OD %s (total %d/%d)",
                         node, paths_added, od_pair, total_paths_added, self.controller_k_paths,
                     )
-        self.check_if_paths_are_different(self.od_paths)
         # Calculate and store turn probabilities for all nodes in paths
         self.calculate_all_turn_probs(nodes=nodes)
 
-    @staticmethod
-    def check_if_paths_are_different(od_paths)-> None:
-        """Check if the paths of a OD pair are all different.
-        
+    def _register_paths(self, od_pair, paths) -> None:
+        """Record the nodes of the paths of an OD pair (nodes_in_paths, node_to_od_pairs).
+
         Args:
-            od_paths (dict): Dictionary of OD pairs to their paths {(origin, dest): [path1, path2, ...]}
+            od_pair: (origin, destination) tuple
+            paths (list[list[int]]): Paths of the OD pair to record
         """
-        # check if the paths of a od pair are all different
-        for od_pair, paths in od_paths.items():
-
-            def _norm_node(n):
-                try:
-                    return int(n)
-                except Exception:
-                    return str(n)
-
-            normalized = [tuple(_norm_node(n) for n in p) for p in (paths or [])]
-            unique = set(normalized)
-            if len(unique) != len(normalized):
-                dup_count = len(normalized) - len(unique)
-                logger.debug("Removed %d duplicate path(s) for OD %s", dup_count, od_pair)
-                od_paths[od_pair] = [list(p) for p in unique]
+        for path in paths:
+            self.nodes_in_paths.update(path)
+            for node in path:
+                self.node_to_od_pairs.setdefault(node, set()).add(od_pair)
 
     def calculate_all_turn_probs(self, nodes) -> None:
         """Calculate and store turn probabilities for all nodes in paths.
@@ -334,9 +312,8 @@ class PathFinder:
         Args:
             nodes (dict): Dictionary of Node instances {node_id: Node}
         """
-        # self.node_turn_probs = {}
         for node_id in self.nodes_in_paths:
-            if nodes[node_id].source_num > 2:  # only process intersection nodes
+            if nodes[node_id].is_intersection:
                 self.calculate_turn_probabilities(nodes[node_id])
         self._initialized = True
 
@@ -353,7 +330,7 @@ class PathFinder:
         free_flow_time = 0
 
         for i in range(len(path) - 1):
-            link = self.graph.edges[(path[i], path[i + 1])]
+            link = self.links[(path[i], path[i + 1])]
             length += link.length
             free_flow_time += link.length / link.free_flow_speed
 
@@ -379,7 +356,8 @@ class PathFinder:
     def expand_controller_paths(self, current_node: Node, od_pair, max_paths=None) -> list:
         """Expand paths at controller nodes by adding detours through non-path neighbors.
 
-        If path already exist in original routes skip it.
+        A detour is skipped when it would revisit a node or when the OD pair already has
+        that path, so the new paths are unique and every one counts against max_paths.
 
         Args:
             current_node: The controller node
@@ -393,6 +371,7 @@ class PathFinder:
         origin, dest = od_pair
         paths = self.od_paths[od_pair]
         new_paths = []
+        seen = {tuple(p) for p in paths}  # existing and accepted paths, to skip duplicates
 
         if max_paths is None:
             max_paths = self.controller_k_paths
@@ -489,56 +468,36 @@ class PathFinder:
                     if neighbor in prefix_nodes:
                         continue  # Skip - neighbor already visited earlier in path
 
-                    # Try to find multiple paths from neighbor to destination
-                    # We'll try several paths in case the shortest creates a loop
-                    try:
-                        # Get multiple simple paths from neighbor to destination using modified graph
-                        # This encourages finding truly alternative routes
-                        detour_paths = enumerate_shortest_simple_paths(
-                            modified_graph,
-                            neighbor,
-                            dest,
-                            max_paths=self.max_detour_paths,
-                        )
+                    # Several shortest paths from the neighbor to the destination, on the
+                    # penalized graph (encourages real alternatives), in case the shortest
+                    # one creates a loop. Empty when the neighbor cannot reach the destination.
+                    detour_paths = enumerate_shortest_simple_paths(
+                        modified_graph,
+                        neighbor,
+                        dest,
+                        max_paths=self.max_detour_paths,
+                    )
 
-                        if not detour_paths:
-                            continue  # No path from neighbor to destination
+                    prefix_and_current = set(
+                        path[: node_idx + 1]
+                    )  # All nodes up to and including current
 
-                        prefix_and_current = set(
-                            path[: node_idx + 1]
-                        )  # All nodes up to and including current
+                    # Try each detour path and add those that don't create loops
+                    for detour_suffix in detour_paths:
+                        # detour_suffix = [neighbor, ..., dest]: a node after the neighbor
+                        # that is already in prefix + current_node would create a loop
+                        if set(detour_suffix[1:]) & prefix_and_current:
+                            continue
 
-                        # Try each detour path and add those that don't create loops
-                        for detour_suffix in detour_paths:
-                            # Check if detour would revisit any nodes from the prefix (creating a loop)
-                            # detour_suffix = [neighbor, ..., dest]
-                            # We need to check if any node in [..., dest] part is already in prefix + current_node
-                            detour_nodes_after_neighbor = set(
-                                detour_suffix[1:]
-                            )  # All nodes after neighbor
-
-                            if (
-                                detour_nodes_after_neighbor & prefix_and_current
-                            ):  # Use the set operation to check if there are any shared nodes
-                                continue  # Skip this detour path - would create a loop
-
-                            # Build concatenated path: prefix + [current_node] + detour_suffix
-                            new_path = path[: node_idx + 1] + detour_suffix
-
-                            # Check for duplicates, if the new path is already in the od_paths (convert to tuple for hashing)
-                            new_path_tuple = tuple(new_path)
-                            existing_paths_tuples = set(
-                                tuple(p) for p in self.od_paths[od_pair]
-                            )
-
-                            if new_path_tuple not in existing_paths_tuples:
-                                new_paths.append(new_path)
-                                if len(new_paths) >= max_paths:
-                                    break  # Reached limit for this OD pair
-
-                    except Exception:
-                        # Neighbor cannot reach destination or other error, skip
-                        continue
+                        # Build concatenated path: prefix + [current_node] + detour_suffix
+                        new_path = path[: node_idx + 1] + detour_suffix
+                        new_path_tuple = tuple(new_path)
+                        if new_path_tuple in seen:
+                            continue
+                        seen.add(new_path_tuple)
+                        new_paths.append(new_path)
+                        if len(new_paths) >= max_paths:
+                            break  # Reached limit for this OD pair
 
                     if len(new_paths) >= max_paths:
                         break  # Reached limit, stop exploring neighbors
@@ -550,18 +509,8 @@ class PathFinder:
             if len(new_paths) >= max_paths:
                 break  # Reached limit, stop processing paths
 
-        # Add new paths to od_paths and update bookkeeping
-        if new_paths:
-            self.od_paths[od_pair].extend(new_paths)
-
-            # Update nodes_in_paths and node_to_od_pairs for all nodes in new paths
-            for new_path in new_paths:
-                for node in new_path:
-                    self.nodes_in_paths.add(node)
-                    if node not in self.node_to_od_pairs:
-                        self.node_to_od_pairs[node] = set()
-                    self.node_to_od_pairs[node].add(od_pair)
-
+        self.od_paths[od_pair].extend(new_paths)
+        self._register_paths(od_pair, new_paths)
         return new_paths
 
     def calculate_turn_probabilities(self, current_node) -> None:
@@ -670,22 +619,9 @@ class PathFinder:
         density_cache.clear()
         capacity_cache.clear()
 
-        for (start, end), link in self.links.items():
-            raw_density = link.get_density(density_ts)
-            norm_density = max(raw_density - link.k_critical, 0.0) / (
-                link.k_jam - link.k_critical
-            )
-            density_cache[(start, end)] = norm_density
-
-            cap = link.receiving_flow[capacity_ts]
-            if cap < 0:
-                cap = (
-                    link.back_gate_width
-                    * link.free_flow_speed
-                    * link.k_critical
-                    * link.unit_time
-                )
-            capacity_cache[(start, end)] = cap
+        for link_id, link in self.links.items():
+            density_cache[link_id] = link.normalized_density(density_ts)
+            capacity_cache[link_id] = link.receiving_capacity(capacity_ts)
 
         self._link_cache_step = time_step
 
@@ -739,9 +675,9 @@ class PathFinder:
                     densities.append(density_cache[key])
                     capacities.append(capacity_cache[key])
                 else:
-                    # origin/destination virtual nodes (down_node == -1)
-                    densities.append(0.0)
-                    capacities.append(100.0)
+                    # turn onto a virtual link (down_node == -1)
+                    densities.append(VirtualLink.ROUTE_CHOICE_DENSITY)
+                    capacities.append(VirtualLink.ROUTE_CHOICE_CAPACITY)
 
             # Compute utilities using plain Python math for small n
             sum_dist = sum(distances) + 1e-6
@@ -779,13 +715,12 @@ class PathFinder:
         node.current_turn_probs_step[od_pair] = time_step
         return node.node_turn_probs
 
-    def update_turning_fractions(self, node, time_step: int, od_manager) -> np.ndarray:
+    def update_turning_fractions(self, node, time_step: int) -> np.ndarray:
         """Calculate turning fractions using stored turn probabilities: node_turn_probs.
 
         Args:
             node: Node instance for which to calculate turning fractions
             time_step: Current time step
-            od_manager: ODManager instance to fetch OD flows
 
         Returns:
             np.ndarray: Array of turning fractions for all outgoing links of the node
@@ -880,7 +815,7 @@ class PathFinder:
             time_step (int): Current simulation timestep
             od_manager: ODManager instance to fetch OD flows
         """
-        if not hasattr(self, '_od_cache_step') or self._od_cache_step != time_step:
+        if self._od_cache_step != time_step:
             self._od_manager_cache = {}
             for od_pair in self.od_paths:
                 self._od_manager_cache[od_pair] = od_manager.get_od_flow(
@@ -892,7 +827,6 @@ class PathFinder:
         """Calculate turning fractions only for nodes that appear in OD paths.
 
         Args:
-            nodes: List of all network nodes
             time_step: Current time step
             od_manager: ODManager instance
             node: Node instance for which to calculate turning fractions
@@ -902,9 +836,8 @@ class PathFinder:
         """
         # Only process nodes that appear in paths
         if node.id in self.nodes_in_paths:
-            if node.source_num > 2:  # only process intersection nodes
+            if node.is_intersection:
                 # Pre-fetch OD flows once per timestep (shared across all nodes)
                 self._ensure_od_flow_cache(time_step, od_manager)
-                fractions = self.update_turning_fractions(node, time_step, od_manager)
-                node.turning_fractions = fractions # updtes value on the node. 
+                node.turning_fractions = self.update_turning_fractions(node, time_step)
                 self.check_fractions(node)

@@ -254,8 +254,7 @@ class Node:
         return self.node_turn_probs
 
     def check_fractions(self):
-        """
-        Check if the turning fractions are valid and normalize if needed.
+        """Check if the turning fractions are valid and normalize if needed.
 
         Normalization strategy:
         - If sum > 0: normalize by dividing by sum (preserves relative magnitudes)

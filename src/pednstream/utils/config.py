@@ -15,6 +15,7 @@ from typing import Dict, Any, Optional, Mapping
 from pednstream.exceptions import RequiredConfigError, InvalidConfigError
 from pednstream.log import level_number
 from pednstream.ltm.network import NetworkConfig
+from pednstream.ltm.path_finder import PathFinderParams  # defined with the PathFinder
 from dataclasses import dataclass, field
 
 # Expected filename of the adjacency matrix when
@@ -31,18 +32,10 @@ class SimulationConfig:
     unit_time: int
     assign_flows_type: str
     seed: Optional[int] 
-    path_finder: dict
+    path_finder: PathFinderParams
     demand_params: dict  # Original YAML demand section for generating runtime demand
     od_flows: dict       # OD flows mapping (origin, destination) -> flow
     log_level: Optional[str] = None  # level of every PedNStream logger; None: leave it as is
-
-class PathFinderParams:
-    """Dataclass for path finder parameters."""
-
-    def __init__(self, **kwargs):
-        """Initialize PathFinderSpec with default values and override with kwargs."""
-        for k, v in kwargs.items():
-            setattr(self, k, v)
 
 class DemandParams:
     """Dataclass for demand parameters."""
@@ -71,7 +64,7 @@ class ScenarioParams:
     seed: int | None = None
     log_level: str | None = None
     assign_flows_type: str = "classic"
-    path_finder: PathFinderParams = PathFinderParams()
+    path_finder: PathFinderParams = field(default_factory=PathFinderParams)
     adjacency_matrix: np.ndarray | None = None
     od_flows: Optional[Mapping[tuple[int, int], float]] = None
     links: Optional[Mapping[tuple[int, int], Mapping[str, Any]]] = None
@@ -277,7 +270,7 @@ def read_scenario(path) -> ScenarioParams:
         seed=config["simulation"].get("seed"),
         log_level=config["simulation"].get("log_level"),
         assign_flows_type=config["simulation"].get("assign_flows_type", "classic"),
-        path_finder=PathFinderParams(**config["simulation"].get("path_finder", {})),
+        path_finder=PathFinderParams.from_mapping(config["simulation"].get("path_finder")),
         adjacency_matrix=adjacency_matrix,
         positions=positions,
     )
@@ -424,6 +417,7 @@ def validate_config(
     _validate_demand(config)
     _validate_links(config, adjacency_matrix=adjacency_matrix)
     _validate_log_level(config)
+    _validate_path_finder(config)
     return None
 
 
@@ -436,6 +430,14 @@ def _validate_log_level(config: Dict[str, Any]) -> None:
         level_number(level)
     except ValueError as exc:
         raise InvalidConfigError(f"simulation.log_level: {exc}") from exc
+
+
+def _validate_path_finder(config: Dict[str, Any]) -> None:
+    """Validate the optional simulation.path_finder section (see PathFinderParams)."""
+    try:
+        PathFinderParams.from_mapping(config["simulation"].get("path_finder"))
+    except (TypeError, ValueError) as exc:
+        raise InvalidConfigError(f"simulation.path_finder: {exc}") from exc
 
 
 # BUILDS:
@@ -623,7 +625,6 @@ def build_configs(params: ScenarioParams, positions=None) -> dict[str, NetworkCo
         dict: A dictionary containing 'network' and 'simulation' keys with their respective dataclass instances.
 
     """
-    path_finder_params = params.path_finder.__dict__
     simulation_steps = params.simulation_steps
     unit_time = params.unit_time
     adjacency_matrix = params.adjacency_matrix
@@ -666,7 +667,7 @@ def build_configs(params: ScenarioParams, positions=None) -> dict[str, NetworkCo
         assign_flows_type=params.assign_flows_type,
         seed=params.seed,
         log_level=params.log_level,
-        path_finder=path_finder_params,
+        path_finder=params.path_finder,
         demand_params=params.demand,
         od_flows=od_flows,
     )

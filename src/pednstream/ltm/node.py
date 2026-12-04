@@ -3,7 +3,6 @@
 import logging
 
 import numpy as np
-from collections import defaultdict
 from dataclasses import dataclass
 from typing import Optional
 from pednstream.ltm import solver
@@ -16,7 +15,8 @@ class NodeConfig:
     """Static configuration for a Node. Only holds values known before simulation starts.
 
     Dynamic/runtime state (q, A_ub, mask, source_num, dest_num, edge_num,
-    virtual links, ods_in_turns) lives on Node itself.
+    virtual links) lives on Node itself. Route-choice state (turn probabilities and the
+    OD pairs per turn) is kept by the PathFinder, see path_finder.NodeTurnState.
     """
     id: int
     type: str = "regular" 
@@ -51,11 +51,6 @@ class Node:
         self.q = None           # flows for each edge, set in assign_flows
         self.A_ub = None        # LP constraint matrix, built in get_matrix_A
         self.mask = None        # boolean mask, built in init_mask
-        self.ods_in_turns = {}  # populated on-the-fly during path-finding/flow assignment
-        self.node_turn_probs = {}
-        self.turns_distances = {}
-        self.up_od_probs = defaultdict(lambda: defaultdict(int))
-        self.current_turn_probs_step = {}
         self._type = ""    # TODO: see fixme below. # "onetoone" or "regular"
 
         self.is_controller = node_config.is_controller # whether this node is a controller, can be used to populate Network's controllers list
@@ -209,49 +204,6 @@ class Node:
         for m, link in enumerate(self.outgoing_links):
             outflow = self.q[self.source_num + m]
             link.update_cum_inflow(outflow, time_step)
-
-    def update_node_turn_probs(
-        self, od_pair, time_step, alpha, beta, omega, temp, std_dev
-    ):
-        """Update turn probabilities for this node, P(down|up,od)."""
-        # Reuse the probabilities within the same timestep so one choice set
-        # is generated from one consistent utility/noise realization.
-        if self.current_turn_probs_step.get(od_pair) == time_step:
-            return self.node_turn_probs
-
-        for up_node, down_nodes in self.turns_distances[od_pair].items():
-            if down_nodes:
-                turns = list((up_node, down_node) for down_node in down_nodes)
-                distances = list(down_nodes.values())
-                densities = []
-                capacities = []
-                for down_node in down_nodes:
-                    link = self.get_outgoing_link_to(down_node)
-                    if link is not None:
-                        densities.append(link.normalized_density(max(0, time_step - 1)))
-                        # -2 steps is the most recent, the capacity of -1 step is -1 by default
-                        capacities.append(link.receiving_capacity(max(0, time_step - 2)))
-                    else:
-                        # this is the case of origin/destination nodes, with down node id -1
-                        densities.append(VirtualLink.ROUTE_CHOICE_DENSITY)
-                        capacities.append(VirtualLink.ROUTE_CHOICE_CAPACITY)
-
-                norm_densities = np.array(densities)
-                if std_dev == 0:
-                    time_variation = 0
-                else:
-                    time_variation = np.random.normal(0, std_dev, len(turns))
-                utilities = (
-                    alpha * np.array(distances) / (np.sum(distances) + 1e-6)
-                    + beta * norm_densities
-                    - omega * np.array(capacities) / (np.sum(capacities) + 1e-6)
-                ) + time_variation
-                exp_utilities = np.exp(-temp * utilities)
-                probs = exp_utilities / np.sum(exp_utilities)
-                self.node_turn_probs[od_pair].update(dict(zip(turns, probs)))
-
-        self.current_turn_probs_step[od_pair] = time_step
-        return self.node_turn_probs
 
     def check_fractions(self):
         """Check if the turning fractions are valid and normalize if needed.

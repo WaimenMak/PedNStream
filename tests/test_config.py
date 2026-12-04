@@ -140,6 +140,14 @@ def _drop(path):
         pytest.param(_set(["demand"], {"origin_9": {}}), InvalidConfigError, "origin 9", id="demand-unknown-origin"),
         pytest.param(_set(["links"], {"0_2": {}}), InvalidConfigError, "no edge exists", id="link-missing-edge"),
         pytest.param(_set(["links"], {"0_99": {}}), InvalidConfigError, "out of bounds", id="link-out-of-bounds"),
+        pytest.param(
+            _set(["simulation", "path_finder"], {"theta": 10}),
+            InvalidConfigError, r"path_finder: unknown parameter\(s\) \['theta'\]", id="path-finder-unknown-key",
+        ),
+        pytest.param(
+            _set(["simulation", "path_finder"], {"detour_exploration_mode": "avoid"}),
+            InvalidConfigError, "detour_exploration_mode must be one of", id="path-finder-bad-mode",
+        ),
     ],
 )
 def test_validate_config_rejects_invalid_config(mutate, exc, match):
@@ -267,7 +275,7 @@ def test_build_configs_creates_links_and_nodes():
     assert simulation_config.unit_time == 1.0
     assert simulation_config.seed == 42
     assert simulation_config.assign_flows_type == "classic"
-    assert simulation_config.path_finder == {"k_paths": 3}
+    assert simulation_config.path_finder == PathFinderParams(k_paths=3)
     assert simulation_config.demand_params is params.demand
     assert simulation_config.od_flows == {}
 

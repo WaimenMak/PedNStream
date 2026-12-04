@@ -186,7 +186,7 @@ def test_network_loading_with_path_finder(network):
         network.set_demand(origin, np.r_[np.full(30, 2.0), np.zeros(steps - 29)])
     od_manager = ODManager(steps)
     od_manager.init_od_flows([0, 2], [3])
-    path_finder = PathFinder(network.links, params={"path_finder": {}})
+    path_finder = PathFinder(network.links, params=PathFinderParams())
     path_finder.find_od_paths(od_pairs=od_manager.od_flows.keys(), nodes=network.nodes)
     for t in range(1, steps):
         network.network_loading(t, path_finder=path_finder, od_manager=od_manager)

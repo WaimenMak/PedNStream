@@ -108,6 +108,10 @@ class NodeTurnState:
         node_turn_probs: {od_pair: {(up, down): P(down | up, od)}}: turn probabilities.
         current_turn_probs_step: {od_pair: step}: step of the last update of the turn
             probabilities of each OD pair.
+        upstream_nodes: Upstream node id of each incoming link, in link order.
+        downstream_nodes: Downstream node id of each outgoing link, in link order.
+            Both are taken from the node's links when the state is created (at setup):
+            the topology does not change during a run.
     """
 
     ods_in_turns: dict = field(default_factory=dict)
@@ -115,6 +119,8 @@ class NodeTurnState:
     up_od_probs: defaultdict = field(default_factory=lambda: defaultdict(lambda: defaultdict(int)))
     node_turn_probs: dict = field(default_factory=dict)
     current_turn_probs_step: dict = field(default_factory=dict)
+    upstream_nodes: list = field(default_factory=list)
+    downstream_nodes: list = field(default_factory=list)
 
 
 def k_shortest_paths(graph, origin, dest, k) -> list:
@@ -276,6 +282,7 @@ class PathFinder:
         params: "PathFinderParams | None" = None,
         controller_nodes=None,
         controller_links=None,
+        od_manager=None,
     ):
         """Initialize the PathFinder with network links and parameters.
         
@@ -286,6 +293,8 @@ class PathFinder:
             controller_nodes (Iterable[int], optional): Controller node IDs, where detour
                 paths are added (see expand_controller_paths).
             controller_links (list, optional): List of controller link IDs.
+            od_manager (ODManager, optional): OD flows, needed to update turning fractions
+                during the run (set_turning_fractions).
         
 
         Raises:
@@ -299,6 +308,7 @@ class PathFinder:
                 "for a dict of values use PathFinderParams.from_mapping(values)"
             )
         self.params = params
+        self.od_manager = od_manager
         self.od_paths = {}  # {(origin, dest): [path1, path2, ...]}
         self.graph = self._create_graph(links)
         self.links = links
@@ -636,7 +646,7 @@ class PathFinder:
         """
         # node = self.graph.nodes[current_node]
         current_node_id = current_node.id
-        state = self._turn_state(current_node_id)
+        state = self._turn_state(current_node)
         relevant_od_pairs = self.node_to_od_pairs.get(current_node_id, set())
         for od_pair in relevant_od_pairs:
             paths = self.od_paths[od_pair]
@@ -706,18 +716,30 @@ class PathFinder:
             # the link values of step 0 (cached in calculate_all_turn_probs).
             self.update_node_turn_probs(current_node, od_pair, time_step=0)
 
-    def _turn_state(self, node_id) -> NodeTurnState:
-        """Route-choice state of a node, created empty the first time it is asked for.
+    def _turn_state(self, node) -> NodeTurnState:
+        """Route-choice state of a node, created the first time it is asked for.
+
+        A new state is empty, except for the node's upstream and downstream node ids
+        (-1 for a virtual link), taken from its links.
 
         Args:
-            node_id: Node ID
+            node: Node instance
 
         Returns:
             NodeTurnState: The node's state, kept in turn_states
         """
-        state = self.turn_states.get(node_id)
+        state = self.turn_states.get(node.id)
         if state is None:
-            state = self.turn_states[node_id] = NodeTurnState()
+            state = self.turn_states[node.id] = NodeTurnState(
+                upstream_nodes=[
+                    link.start_node if link.start_node is not None else -1
+                    for link in node.incoming_links
+                ],
+                downstream_nodes=[
+                    link.end_node if link.end_node is not None else -1
+                    for link in node.outgoing_links
+                ],
+            )
         return state
 
     def _cache_link_attributes(self, time_step) -> None:
@@ -763,7 +785,7 @@ class PathFinder:
             {od_pair: {(up, down): probability}} (the node's NodeTurnState.node_turn_probs)
         """
         node_id = node.id
-        state = self._turn_state(node_id)
+        state = self._turn_state(node)
         # Reuse the probabilities within the same timestep so one choice set
         # is generated from one consistent utility/noise realization.
         if state.current_turn_probs_step.get(od_pair) == time_step:
@@ -858,7 +880,7 @@ class PathFinder:
 
         turning_fractions = np.zeros(node.edge_num)
         od_flows_cache = self._od_manager_cache  # pre-fetched in calculate_node_turning_fractions
-        state = self._turn_state(node.id)
+        state = self._turn_state(node)
 
         # Update P(od|up) for each upstream node using pre-fetched flows
         for up_node, od_pairs in state.up_od_probs.items():
@@ -887,15 +909,9 @@ class PathFinder:
         for od_pair in node_turn_probs:
             self.update_node_turn_probs(node, od_pair, time_step=time_step)
 
-        # Calculate final turning fractions
-        upstream_nodes = [
-            link.start_node if link.start_node is not None else -1
-            for link in node.incoming_links
-        ]
-        downstream_nodes = [
-            link.end_node if link.end_node is not None else -1
-            for link in node.outgoing_links
-        ]
+        # Calculate final turning fractions (node ids cached in the state at setup)
+        upstream_nodes = state.upstream_nodes
+        downstream_nodes = state.downstream_nodes
 
         up_od_probs = state.up_od_probs
         ods_in_turns = state.ods_in_turns
@@ -945,6 +961,31 @@ class PathFinder:
                     od_pair[0], od_pair[1], time_step
                 )
             self._od_cache_step = time_step
+
+    # RouteChoice protocol (pednstream.ltm.network.RouteChoice), used by Network.network_loading
+
+    def is_on_route(self, node_id) -> bool:
+        """Whether a node lies on an OD path; only those nodes assign flows.
+
+        Args:
+            node_id: Node ID
+
+        Returns:
+            bool: True if the node is on at least one path
+        """
+        return node_id in self.nodes_in_paths
+
+    def set_turning_fractions(self, node, time_step: int) -> None:
+        """Update node.turning_fractions from the OD flows of a time step.
+
+        Nothing happens without an od_manager (see __init__).
+
+        Args:
+            node: Node instance
+            time_step: Current time step
+        """
+        if self.od_manager is not None:
+            self.calculate_node_turning_fractions(time_step, self.od_manager, node)
 
     def calculate_node_turning_fractions(self, time_step: int, od_manager, node) -> None:
         """Calculate turning fractions only for nodes that appear in OD paths.

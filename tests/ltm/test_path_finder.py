@@ -290,6 +290,38 @@ def test_controller_off_all_paths_adds_nothing():
 
 
 # ----------------------------------------------------------------------------------------
+# Route-choice state (NodeTurnState)
+# ----------------------------------------------------------------------------------------
+
+def test_turn_states_cover_the_intersections_on_paths():
+    network = make_network(origins=[0, 2], destinations=[8, 6])
+    path_finder = make_path_finder(network, [(0, 8), (2, 6)], k_paths=3)
+    intersections = {n for n in path_finder.nodes_in_paths if network.nodes[n].is_intersection}
+    assert set(path_finder.turn_states) == intersections
+    for node_id, state in path_finder.turn_states.items():
+        od_pairs = path_finder.node_to_od_pairs[node_id]
+        assert set(state.turns_distances) == od_pairs == set(state.node_turn_probs)
+        for od_pair, probs in state.node_turn_probs.items():
+            for up_node in state.turns_distances[od_pair]:
+                total = sum(p for (up, _), p in probs.items() if up == up_node)
+                assert total == pytest.approx(1.0)
+
+
+def test_path_finders_on_the_same_network_do_not_share_state():
+    network = make_network(origins=[0], destinations=[8])
+    with_detours = make_path_finder(network, [(0, 8)], controller_nodes={4}, k_paths=2)
+    plain = make_path_finder(network, [(0, 8)], k_paths=2)
+    fresh = make_path_finder(make_network(origins=[0], destinations=[8]), [(0, 8)], k_paths=2)
+
+    assert plain.turn_states.keys() == fresh.turn_states.keys()
+    for node_id, state in plain.turn_states.items():
+        assert state.ods_in_turns == fresh.turn_states[node_id].ods_in_turns
+        assert state.turns_distances == fresh.turn_states[node_id].turns_distances
+    # The detours make more turns at the controller node than the plain paths do.
+    assert with_detours.turn_states[4].ods_in_turns != plain.turn_states[4].ods_in_turns
+
+
+# ----------------------------------------------------------------------------------------
 # Turning fractions
 # ----------------------------------------------------------------------------------------
 

@@ -2,7 +2,7 @@
 
 import logging
 import math
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 
 import networkx as nx
 import numpy as np
@@ -89,6 +89,32 @@ class PathFinderParams:
         if unknown:
             raise ValueError(f"unknown parameter(s) {unknown}; valid ones are {valid}")
         return cls(**values)
+
+
+@dataclass
+class NodeTurnState:
+    """Route-choice state of one intersection node, kept by the PathFinder.
+
+    Built once by PathFinder.calculate_turn_probabilities; the probabilities are updated
+    every step. "up"/"down" are the upstream/downstream node ids of a turn, -1 for the
+    virtual link of an origin/destination.
+
+    Attributes:
+        ods_in_turns: {(up, down): {od_pair, ...}}: OD pairs whose paths make each turn.
+        turns_distances: {od_pair: {up: {down: distance}}}: shortest remaining distance to
+            the destination after each turn.
+        up_od_probs: {up: {od_pair: P(od | up)}}: share of each OD pair in the flow coming
+            from each upstream node, from the OD flows of the current step.
+        node_turn_probs: {od_pair: {(up, down): P(down | up, od)}}: turn probabilities.
+        current_turn_probs_step: {od_pair: step}: step of the last update of the turn
+            probabilities of each OD pair.
+    """
+
+    ods_in_turns: dict = field(default_factory=dict)
+    turns_distances: dict = field(default_factory=dict)
+    up_od_probs: defaultdict = field(default_factory=lambda: defaultdict(lambda: defaultdict(int)))
+    node_turn_probs: dict = field(default_factory=dict)
+    current_turn_probs_step: dict = field(default_factory=dict)
 
 
 def k_shortest_paths(graph, origin, dest, k) -> list:
@@ -278,6 +304,7 @@ class PathFinder:
         self.links = links
         self.nodes_in_paths = set()
         self.node_to_od_pairs = {}  # {node_id: set((o1,d1), (o2,d2), ...)}, to get the relevant od pairs for the node
+        self.turn_states = {}  # {node_id: NodeTurnState}, for the intersection nodes on paths
         self._initialized = False  # Add initialization flag
         self._link_cache_step = -1  # Last timestep for which link cache was built
         self._link_density_cache = {}  # {(node_id, down_node): normalized_density}
@@ -396,6 +423,8 @@ class PathFinder:
         Args:
             nodes (dict): Dictionary of Node instances {node_id: Node}
         """
+        # The first turn probabilities (step 0) use the link values of step 0.
+        self._cache_link_attributes(0)
         for node_id in self.nodes_in_paths:
             if nodes[node_id].is_intersection:
                 self.calculate_turn_probabilities(nodes[node_id])
@@ -607,6 +636,7 @@ class PathFinder:
         """
         # node = self.graph.nodes[current_node]
         current_node_id = current_node.id
+        state = self._turn_state(current_node_id)
         relevant_od_pairs = self.node_to_od_pairs.get(current_node_id, set())
         for od_pair in relevant_od_pairs:
             paths = self.od_paths[od_pair]
@@ -645,43 +675,50 @@ class PathFinder:
                         # if ods_in_turns is e
                         if not self._initialized:
                             # Use set to automatically handle duplicates with O(1) insertion
-                            if turn not in current_node.ods_in_turns:
-                                current_node.ods_in_turns[turn] = set()
-                            current_node.ods_in_turns[turn].add(od_pair)
+                            if turn not in state.ods_in_turns:
+                                state.ods_in_turns[turn] = set()
+                            state.ods_in_turns[turn].add(od_pair)
 
                 except ValueError:
                     # Current node not in this path
                     continue
 
             if od_turn_distances:
-                # Attributes are pre-initialized in Node.__init__; no hasattr needed.
-                current_node.turns_distances[od_pair] = {}
+                state.turns_distances[od_pair] = {}
                 # Update distances in existing structure or create new
                 for turn, distance in od_turn_distances.items():
                     up_node = turn[0]
                     down_node = turn[1]
-                    if up_node not in current_node.turns_distances[od_pair]:
-                        current_node.turns_distances[od_pair][up_node] = {}
-                    current_node.turns_distances[od_pair][up_node][down_node] = distance
-                    current_node.up_od_probs[up_node][od_pair] = (
+                    if up_node not in state.turns_distances[od_pair]:
+                        state.turns_distances[od_pair][up_node] = {}
+                    state.turns_distances[od_pair][up_node][down_node] = distance
+                    state.up_od_probs[up_node][od_pair] = (
                         0  # just assign od_pair to the upstream node
                     )
 
                 # Calculate probabilities for each upstream node separately
-                if od_pair not in current_node.node_turn_probs:
-                    current_node.node_turn_probs[od_pair] = {}
+                if od_pair not in state.node_turn_probs:
+                    state.node_turn_probs[od_pair] = {}
 
             # calculate the turn probabilities based on the distances and num_pedestrians of the downstream nodes
             # TODO: calibrate the parameters
-            current_node.update_node_turn_probs(
-                od_pair,
-                time_step=0,
-                alpha=self.alpha,
-                beta=self.beta,
-                omega=self.omega,
-                temp=self.temp,
-                std_dev=self.std_dev,
-            )  # this is the first time we calculate the turn probabilities, so we can use time_step=0
+            # This is the first time we calculate the turn probabilities: time_step=0, with
+            # the link values of step 0 (cached in calculate_all_turn_probs).
+            self.update_node_turn_probs(current_node, od_pair, time_step=0)
+
+    def _turn_state(self, node_id) -> NodeTurnState:
+        """Route-choice state of a node, created empty the first time it is asked for.
+
+        Args:
+            node_id: Node ID
+
+        Returns:
+            NodeTurnState: The node's state, kept in turn_states
+        """
+        state = self.turn_states.get(node_id)
+        if state is None:
+            state = self.turn_states[node_id] = NodeTurnState()
+        return state
 
     def _cache_link_attributes(self, time_step) -> None:
         """Cache link density and capacity data for the current timestep.
@@ -722,15 +759,16 @@ class PathFinder:
             time_step: Current simulation timestep
 
         Returns:
-            dict: Updated turn probabilities for the node, P(down|up,od)
+            dict: Updated turn probabilities for the node, P(down|up,od), as
+            {od_pair: {(up, down): probability}} (the node's NodeTurnState.node_turn_probs)
         """
-        # current_turn_probs_step is pre-initialized in Node.__init__
+        node_id = node.id
+        state = self._turn_state(node_id)
         # Reuse the probabilities within the same timestep so one choice set
         # is generated from one consistent utility/noise realization.
-        if node.current_turn_probs_step.get(od_pair) == time_step:
-            return node.node_turn_probs
+        if state.current_turn_probs_step.get(od_pair) == time_step:
+            return state.node_turn_probs
 
-        node_id = node.id
         density_cache = self._link_density_cache
         capacity_cache = self._link_capacity_cache
         alpha = self.alpha
@@ -738,9 +776,9 @@ class PathFinder:
         omega = self.omega
         neg_temp = -self.temp
         std_dev = self.std_dev
-        od_probs = node.node_turn_probs[od_pair]
+        od_probs = state.node_turn_probs[od_pair]
 
-        for up_node, down_nodes in node.turns_distances[od_pair].items():
+        for up_node, down_nodes in state.turns_distances[od_pair].items():
             if not down_nodes:
                 continue
 
@@ -796,8 +834,8 @@ class PathFinder:
                 for i in range(n):
                     od_probs[turns[i]] = eq_prob
 
-        node.current_turn_probs_step[od_pair] = time_step
-        return node.node_turn_probs
+        state.current_turn_probs_step[od_pair] = time_step
+        return state.node_turn_probs
 
     def update_turning_fractions(self, node, time_step: int) -> np.ndarray:
         """Calculate turning fractions using stored turn probabilities: node_turn_probs.
@@ -820,9 +858,10 @@ class PathFinder:
 
         turning_fractions = np.zeros(node.edge_num)
         od_flows_cache = self._od_manager_cache  # pre-fetched in calculate_node_turning_fractions
+        state = self._turn_state(node.id)
 
         # Update P(od|up) for each upstream node using pre-fetched flows
-        for up_node, od_pairs in node.up_od_probs.items():
+        for up_node, od_pairs in state.up_od_probs.items():
             total_flow = 0.0
             # First pass: calculate total flow
             for od_pair in od_pairs:
@@ -844,7 +883,7 @@ class PathFinder:
 
         # Batch-update turn probabilities for all OD pairs at this node first,
         # so each OD pair is computed exactly once (not once per turn reference).
-        node_turn_probs = node.node_turn_probs
+        node_turn_probs = state.node_turn_probs
         for od_pair in node_turn_probs:
             self.update_node_turn_probs(node, od_pair, time_step=time_step)
 
@@ -858,8 +897,8 @@ class PathFinder:
             for link in node.outgoing_links
         ]
 
-        up_od_probs = node.up_od_probs
-        ods_in_turns = node.ods_in_turns
+        up_od_probs = state.up_od_probs
+        ods_in_turns = state.ods_in_turns
 
         idx = 0
         for up in upstream_nodes:

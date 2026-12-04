@@ -8,7 +8,7 @@ from .network import Network
 from .node import Node, NodeConfig
 from .link import Link, Separator, LinkConfig
 from .od_manager import ODManager, DemandGenerator
-from .path_finder import PathFinder
+from .path_finder import PathFinder, PathFinderParams
 from .solver import solve as NodeFlowSolver
 from .simulation import Simulation
 
@@ -21,6 +21,7 @@ __all__ = [
     'NodeConfig',
     'ODManager',
     'PathFinder',
+    'PathFinderParams',
     'NodeFlowSolver',
     'DemandGenerator',
     'Simulation',

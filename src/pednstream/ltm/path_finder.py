@@ -2,6 +2,7 @@
 
 import logging
 import math
+from dataclasses import dataclass, fields
 
 import networkx as nx
 import numpy as np
@@ -11,6 +12,84 @@ from pednstream.ltm.link import VirtualLink
 from pednstream.ltm.node import Node
 
 logger = logging.getLogger(__name__)
+
+# How detours at controller nodes avoid the existing paths (see PathFinder._detour_graph).
+DETOUR_EXPLORATION_MODES = ("penalize", "remove")
+
+
+@dataclass(frozen=True)
+class PathFinderParams:
+    """Route-choice parameters: the ``simulation.path_finder`` section of the configuration.
+
+    Turn utilities are ``alpha * distance + beta * congestion - omega * capacity`` plus
+    normal noise of ``std_dev``. Distance (remaining, to the destination) and capacity are
+    each turn's share of the sum over the turns of the choice; congestion is the next link's
+    normalized density, from 0 (critical density or less) to 1 (jam density). Turn
+    probabilities are proportional to ``exp(-temp * utility)``.
+
+    Attributes:
+        k_paths: Number of shortest paths per OD pair.
+        temp: Temperature of the logit model: the higher, the sharper the choice.
+        alpha: Weight of the remaining distance.
+        beta: Weight of the congestion (normalized density) of the next link.
+        omega: Weight of the capacity of the next link.
+        std_dev: Standard deviation of the noise added to each turn utility (0: none).
+        controller_k_paths: Maximum number of detour paths added per controller node.
+        detour_exploration_mode: How detours avoid the existing paths of an OD pair:
+            "penalize" makes their edges longer, "remove" takes them out of the search.
+        detour_penalty_factor: Largest weight multiplier for penalized edges.
+        max_detour_paths: Paths tried from each neighbor of a controller node.
+
+    Raises:
+        ValueError: If a value is out of range or the detour mode is unknown.
+    """
+
+    k_paths: int = 3
+    temp: float = 0.1
+    alpha: float = 1.0
+    beta: float = 0.05
+    omega: float = 0.05
+    std_dev: float = 0
+    controller_k_paths: int = 100
+    detour_exploration_mode: str = "penalize"
+    detour_penalty_factor: float = 2
+    max_detour_paths: int = 3
+
+    def __post_init__(self) -> None:
+        """Check the values that would make route choice fail or misbehave."""
+        if self.detour_exploration_mode not in DETOUR_EXPLORATION_MODES:
+            raise ValueError(
+                f"detour_exploration_mode must be one of {DETOUR_EXPLORATION_MODES}, "
+                f"got {self.detour_exploration_mode!r}"
+            )
+        for name in ("k_paths", "max_detour_paths"):
+            if getattr(self, name) < 1:
+                raise ValueError(f"{name} must be at least 1, got {getattr(self, name)}")
+        if self.controller_k_paths < 0:
+            raise ValueError(f"controller_k_paths must be >= 0, got {self.controller_k_paths}")
+        if self.std_dev < 0:
+            raise ValueError(f"std_dev must be >= 0, got {self.std_dev}")
+
+    @classmethod
+    def from_mapping(cls, values) -> "PathFinderParams":
+        """Build from a mapping such as the YAML section; unknown keys are an error.
+
+        Args:
+            values (Mapping | None): Parameter names and values; None gives the defaults.
+
+        Returns:
+            PathFinderParams: The parameters, with defaults for the missing ones.
+
+        Raises:
+            ValueError: If a key is not a parameter, or a value is invalid.
+        """
+        values = dict(values or {})
+        valid = [f.name for f in fields(cls)]
+        unknown = sorted(set(values) - set(valid), key=str)
+        if unknown:
+            raise ValueError(f"unknown parameter(s) {unknown}; valid ones are {valid}")
+        return cls(**values)
+
 
 def k_shortest_paths(graph, origin, dest, k) -> list:
     """Find k shortest paths using Yen's algorithm with priority queue.
@@ -168,7 +247,7 @@ class PathFinder:
     def __init__(
         self,
         links,
-        params=None,
+        params: "PathFinderParams | None" = None,
         controller_nodes=None,
         controller_links=None,
     ):
@@ -176,12 +255,24 @@ class PathFinder:
         
         Args:
             links (dict): Dictionary of links {(start_node, end_node): Link}.
-            params (dict, optional): Configuration parameters for path finding.
+            params (PathFinderParams, optional): Route-choice parameters; None gives the
+                defaults.
             controller_nodes (Iterable[int], optional): Controller node IDs, where detour
                 paths are added (see expand_controller_paths).
             controller_links (list, optional): List of controller link IDs.
         
+
+        Raises:
+            TypeError: If params is not a PathFinderParams (e.g. the former dict).
         """
+        if params is None:
+            params = PathFinderParams()
+        elif not isinstance(params, PathFinderParams):
+            raise TypeError(
+                f"params must be a PathFinderParams, got {type(params).__name__}; "
+                "for a dict of values use PathFinderParams.from_mapping(values)"
+            )
+        self.params = params
         self.od_paths = {}  # {(origin, dest): [path1, path2, ...]}
         self.graph = self._create_graph(links)
         self.links = links
@@ -194,22 +285,17 @@ class PathFinder:
         self._od_cache_step = -1  # Last timestep for which the OD flow cache was built
         self._od_manager_cache = {}  # {(origin, dest): flow}
 
-        # Get parameters from config or use defaults
-        path_params = params.get("path_finder", {}) if params else {}
-        self.temp = path_params.get(
-            "temp", 0.1
-        )  # like the temperature in the logit model
-        self.alpha = path_params.get("alpha", 1.0)  # distance weight
-        self.beta = path_params.get("beta", 0.05)  # congestion weight
-        self.omega = path_params.get("omega", 0.05)  # capacity weight
-        self.std_dev = path_params.get(
-            "std_dev", 0
-        )  # standard deviation of the noise in the turn utilities
+        # Route-choice parameters (see PathFinderParams for their meaning)
+        self.temp = params.temp  # like the temperature in the logit model
+        self.alpha = params.alpha  # distance weight
+        self.beta = params.beta  # congestion weight
+        self.omega = params.omega  # capacity weight
+        self.std_dev = params.std_dev  # standard deviation of the noise in the turn utilities
         self.epsilon = np.random.normal(
             0, self.std_dev
         )  # random variable in the utility function follow the normal distribution
-        self.k_paths = path_params.get("k_paths", 3)
-        self.controller_k_paths = path_params.get("controller_k_paths", 100) # default to 100 paths
+        self.k_paths = params.k_paths
+        self.controller_k_paths = params.controller_k_paths
 
         # Controller configuration
         self.controller_nodes = controller_nodes
@@ -218,12 +304,10 @@ class PathFinder:
             True if controller_nodes or controller_links else False
         )
 
-        # Detour exploration settings (hardcoded for now)
-        self.detour_exploration_mode = (
-            "penalize"  # 'penalize' or 'remove' - penalize makes prefix edges expensive
-        )
-        self.detour_penalty_factor = 2  # Weight multiplier for penalized edges
-        self.max_detour_paths = 3  # Maximum alternative paths to try per neighbor
+        # Detour exploration settings
+        self.detour_exploration_mode = params.detour_exploration_mode  # 'penalize' or 'remove'
+        self.detour_penalty_factor = params.detour_penalty_factor  # Weight multiplier for penalized edges
+        self.max_detour_paths = params.max_detour_paths  # Maximum alternative paths to try per neighbor
 
     def _create_graph(self, links) -> nx.DiGraph:
         """Convert network to NetworkX graph.

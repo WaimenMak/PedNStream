@@ -91,6 +91,52 @@ demand:
     base_lambda: 5
 ```
 
+### Route Choice Parameters
+
+Route choice is set in the optional `path_finder` section under `simulation`. Every key is
+optional; a key that is not in the table below is an error when the configuration is loaded.
+
+```yaml
+simulation:
+  path_finder:
+    k_paths: 5
+    temp: 10
+    alpha: 1
+    beta: 0.5
+    omega: 0.8
+```
+
+At every step, pedestrians at an intersection choose their next link with a logit model.
+Each possible turn gets a utility
+
+```
+utility = alpha * distance_share + beta * congestion - omega * capacity_share + noise
+```
+
+where `distance_share` is the turn's remaining distance to the destination as a share of the
+sum over all turns of the choice, `capacity_share` is the same for the capacity of the next
+link, and `congestion` is the next link's density scaled from 0 (critical density or less) to
+1 (jam density). The probability of a turn is proportional to `exp(-temp * utility)`: short,
+uncongested, high-capacity turns are preferred.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `k_paths` | `3` | Number of shortest paths (by length) generated per OD pair. |
+| `temp` | `0.1` | Scale of the utilities. Despite the name, the **higher** it is, the sharper the choice (closer to always taking the best turn); near 0 every turn is about equally likely. |
+| `alpha` | `1.0` | Weight of the remaining distance. |
+| `beta` | `0.05` | Weight of the congestion of the next link. |
+| `omega` | `0.05` | Weight of the capacity of the next link. |
+| `std_dev` | `0` | Standard deviation of the normal noise added to each utility, drawn every step (0: no noise). It uses NumPy's global generator, seeded by `simulation.seed`. |
+| `controller_k_paths` | `100` | Maximum number of detour paths added at each controller node (see below). |
+| `detour_exploration_mode` | `"penalize"` | How detours avoid the existing paths of an OD pair: `"penalize"` makes their links longer for the search, `"remove"` leaves them out of it (forces completely different routes). |
+| `detour_penalty_factor` | `2` | Largest length multiplier for penalized links (mode `"penalize"`): links next to the destination keep multiplier 1, the farthest ones get this factor, so detours branch off early. |
+| `max_detour_paths` | `3` | Shortest paths tried from each neighbor of a controller node, in case the first ones loop back. |
+
+The last four keys only matter with controller nodes, set in a top-level `controllers`
+section (`nodes: [4, 7]`, and/or `links: ["1_2"]`, whose both end nodes become controllers).
+At a controller node, the paths through it are extended with detours: from the node, through
+each neighbor that is not on the path, to the destination.
+
 ### Logging
 
 PedNStream prints nothing by itself. Every module logs under the `pednstream` logger, and

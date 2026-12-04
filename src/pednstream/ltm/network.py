@@ -1,10 +1,26 @@
 """Module for defining the Network class, which represents a transportation network with nodes, links, and demand functions."""
 
 from dataclasses import dataclass, field
-from typing import List, Optional, Dict
+from typing import List, Optional, Dict, Protocol
 from numpy import ndarray
 from pednstream.ltm.node import Node, NodeConfig
 from pednstream.ltm.link import LinkConfig, Link, RegularCreator, SeparatorCreator
+
+class RouteChoice(Protocol):
+    """What Network.network_loading needs from route choice (implemented by PathFinder).
+
+    Network only depends on this protocol, not on how routes and turning fractions are
+    computed.
+    """
+
+    def is_on_route(self, node_id: int) -> bool:
+        """Whether a node lies on a route; only those nodes assign flows."""
+        ...
+
+    def set_turning_fractions(self, node: Node, time_step: int) -> None:
+        """Update node.turning_fractions for a time step, before the node assigns flows."""
+        ...
+
 
 @dataclass
 class NetworkConfig:
@@ -254,19 +270,17 @@ class Network:
     def network_loading(
         self,
         time_step: int,
-        path_finder=None,
-        od_manager=None,
+        route_choice: Optional[RouteChoice] = None,
         assign_flows_type: str = "classic",
     ) -> None:
         """Advance the network by one time step (node model, then link states).
 
         Args:
             time_step (int): current time step, from 1 to simulation_steps.
-            path_finder (PathFinder | None): route choice; when given with an
-                od_manager, turning fractions are updated from the OD flows and only
-                nodes on OD paths assign flows. Without it every node assigns flows
+            route_choice (RouteChoice | None): e.g. a PathFinder. When given, it updates
+                each node's turning fractions before the node assigns flows, and only
+                nodes on its routes assign flows. Without it every node assigns flows
                 with its current turning fractions.
-            od_manager (ODManager | None): OD flows used by the path finder.
             assign_flows_type (str): solver for regular nodes, "classic" or "optimal".
         """
         import numpy as np
@@ -280,12 +294,10 @@ class Network:
                 phi = 1 / (node.dest_num - 1)
                 node.turning_fractions = np.ones(node.edge_num) * phi
 
-            if path_finder is not None and od_manager is not None:
-                path_finder.calculate_node_turning_fractions(
-                    time_step=time_step, od_manager=od_manager, node=node
-                )
+            if route_choice is not None:
+                route_choice.set_turning_fractions(node, time_step)
 
-            if path_finder is None or node.id in path_finder.nodes_in_paths:
+            if route_choice is None or route_choice.is_on_route(node.id):
                 if node.type == "onetoone":
                     node.assign_flows(time_step)
                 else:  # regular node

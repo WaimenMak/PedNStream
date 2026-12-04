@@ -191,6 +191,7 @@ class Simulation:
             params=self._path_finder_params,
             controller_nodes=controller_nodes,
             controller_links=controller_links,
+            od_manager=self.od_manager,
         )
         self.path_finder.find_od_paths(
             od_pairs=self.od_manager.od_flows.keys(), nodes=self.network.nodes
@@ -211,8 +212,7 @@ class Simulation:
         self.time_step += 1
         self.network.network_loading(
             self.time_step,
-            path_finder=self.path_finder,
-            od_manager=self.od_manager,
+            route_choice=self.path_finder,
             assign_flows_type=self.config.assign_flows_type,
         )
         for observer in self._observers:

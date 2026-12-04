@@ -186,12 +186,37 @@ def test_network_loading_with_path_finder(network):
         network.set_demand(origin, np.r_[np.full(30, 2.0), np.zeros(steps - 29)])
     od_manager = ODManager(steps)
     od_manager.init_od_flows([0, 2], [3])
-    path_finder = PathFinder(network.links, params=PathFinderParams())
+    path_finder = PathFinder(network.links, params=PathFinderParams(), od_manager=od_manager)
     path_finder.find_od_paths(od_pairs=od_manager.od_flows.keys(), nodes=network.nodes)
     for t in range(1, steps):
-        network.network_loading(t, path_finder=path_finder, od_manager=od_manager)
+        network.network_loading(t, route_choice=path_finder)
 
     entered, left, on_links = _conserved(network, steps - 1)
     assert left > 0  # pedestrians reach destination 3
     assert entered - left == pytest.approx(on_links)
     assert network.nodes[3].virtual_outgoing_link.cumulative_inflow[steps - 1] == left
+
+
+def test_network_loading_uses_any_route_choice(network):
+    """Network only needs the RouteChoice protocol, not a PathFinder."""
+
+    class FixedRouteChoice:
+        def __init__(self, off_route):
+            self.off_route = off_route
+            self.calls = []
+
+        def is_on_route(self, node_id):
+            return node_id not in self.off_route
+
+        def set_turning_fractions(self, node, time_step):
+            self.calls.append((node.id, time_step))
+
+    network.allocate(5)
+    route_choice = FixedRouteChoice(off_route={4})
+    for t in (1, 2):
+        network.network_loading(t, route_choice=route_choice)
+
+    # Asked for every node, every step, in loading order, before the node assigns flows
+    assert route_choice.calls == [(n, t) for t in (1, 2) for n in network.loading_order]
+    assert network.nodes[4].q is None  # off route: never assigned flows
+    assert all(network.nodes[n].q is not None for n in network.nodes if n != 4)

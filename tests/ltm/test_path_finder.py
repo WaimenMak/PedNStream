@@ -51,9 +51,12 @@ def make_network(origins, destinations, edges=GRID_EDGES, num_nodes=9, lengths=G
     return network
 
 
-def make_path_finder(network, od_pairs, controller_nodes=None, **params):
+def make_path_finder(network, od_pairs, controller_nodes=None, od_manager=None, **params):
     path_finder = PathFinder(
-        network.links, params=PathFinderParams(**params), controller_nodes=controller_nodes
+        network.links,
+        params=PathFinderParams(**params),
+        controller_nodes=controller_nodes,
+        od_manager=od_manager,
     )
     path_finder.find_od_paths(od_pairs=od_pairs, nodes=network.nodes)
     return path_finder
@@ -321,6 +324,29 @@ def test_path_finders_on_the_same_network_do_not_share_state():
     assert with_detours.turn_states[4].ods_in_turns != plain.turn_states[4].ods_in_turns
 
 
+def test_turn_states_cache_the_node_topology():
+    network = make_network(origins=[0], destinations=[8])
+    path_finder = make_path_finder(network, [(0, 8)], k_paths=3)
+    for node_id, state in path_finder.turn_states.items():
+        node = network.nodes[node_id]
+        assert state.upstream_nodes == [
+            -1 if link.start_node is None else link.start_node for link in node.incoming_links
+        ]
+        assert state.downstream_nodes == [
+            -1 if link.end_node is None else link.end_node for link in node.outgoing_links
+        ]
+
+
+def test_set_turning_fractions_without_od_manager_changes_nothing():
+    network = make_network(origins=[0], destinations=[8])
+    path_finder = make_path_finder(network, [(0, 8)], k_paths=3)
+    node = network.nodes[4]
+    before = node.turning_fractions
+    path_finder.set_turning_fractions(node, time_step=1)
+    assert node.turning_fractions is before
+    assert path_finder.is_on_route(4) and not path_finder.is_on_route(99)
+
+
 # ----------------------------------------------------------------------------------------
 # Turning fractions
 # ----------------------------------------------------------------------------------------
@@ -332,11 +358,13 @@ def test_turning_fractions_are_probabilities_at_intersections():
     od_manager.init_od_flows([0, 2], [8, 6])
     for origin in (0, 2):
         network.set_demand(origin, np.full(STEPS + 1, 1.0))
-    path_finder = make_path_finder(network, od_pairs, controller_nodes={4}, k_paths=3)
+    path_finder = make_path_finder(
+        network, od_pairs, controller_nodes={4}, od_manager=od_manager, k_paths=3
+    )
 
     np.random.seed(0)
     for t in (1, 2):
-        network.network_loading(t, path_finder=path_finder, od_manager=od_manager)
+        network.network_loading(t, route_choice=path_finder)
 
     intersections = [
         network.nodes[n] for n in path_finder.nodes_in_paths if network.nodes[n].is_intersection

@@ -26,6 +26,7 @@ Randomness, with a ``seed`` in the configuration (without one, every run differs
 
 import logging
 import time
+from dataclasses import asdict
 from typing import Callable, Iterable, Optional
 
 import numpy as np
@@ -33,7 +34,7 @@ import numpy as np
 from pednstream.log import set_log_level
 from pednstream.ltm.network import Network, NetworkConfig
 from pednstream.ltm.od_manager import DemandGenerator, ODManager
-from pednstream.ltm.path_finder import PathFinder
+from pednstream.ltm.path_finder import PathFinder, PathFinderParams
 
 logger = logging.getLogger(__name__)
 
@@ -123,8 +124,14 @@ class Simulation:
         return [node.id for node in self.network.nodes.values() if node.is_controller]
 
     @property
+    def _path_finder_params(self) -> PathFinderParams:
+        """Route-choice parameters of the run (defaults when the configuration has none)."""
+        params = self.config.path_finder
+        return PathFinderParams() if params is None else params
+
+    @property
     def params(self) -> dict:
-        """Flat parameter dict, the format PathFinder expects.
+        """Flat parameter dict of the run, with the path finder values as a dict.
 
         Custom demand patterns receive this dict as their ``params`` argument.
         """
@@ -134,7 +141,7 @@ class Simulation:
             "unit_time": config.unit_time,
             "assign_flows_type": config.assign_flows_type,
             "seed": config.seed,
-            "path_finder": dict(config.path_finder or {}),
+            "path_finder": asdict(self._path_finder_params),
             "demand": {
                 f"origin_{origin}": dict(vars(demand))
                 for origin, demand in (config.demand_params or {}).items()
@@ -181,7 +188,7 @@ class Simulation:
         # The path finder reads link state at step 0, so the network must be allocated.
         self.path_finder = PathFinder(
             self.network.links,
-            params=self.params,
+            params=self._path_finder_params,
             controller_nodes=controller_nodes,
             controller_links=controller_links,
         )

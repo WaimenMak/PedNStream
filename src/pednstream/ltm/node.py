@@ -190,14 +190,9 @@ class OneToOneNode(Node):
         q = [S0, S1, R0, R1], S1 and R1 are virtual links
         """
         # Ensure non-negative flows by using maximum of 0 and the minimum flow
-        self.q = np.array(
-            [
-                np.min([s[0], r[1]]),
-                np.min([s[1], r[0]]),
-                np.min([s[1], r[0]]),
-                np.min([s[0], r[1]]),
-            ]
-        )
+        forward = min(s[0], r[1])
+        reverse = min(s[1], r[0])
+        self.q = np.array([forward, reverse, reverse, forward])
         if np.any(self.q < 0):
             raise Warning(f"Negative flows detected: {self.q}")
         return
@@ -236,29 +231,15 @@ class RegularNode(Node):
             return
         if type == "classic":
             # use the update method originally from LTM paper
-            s_tiled = np.tile(s, (self.source_num, 1))
-            p = self.turning_fractions.reshape(self.dest_num, self.source_num - 1)
-            # Add zero diagonal elements to make it a square matrix (m x m)
-            p_square = np.zeros((self.dest_num, self.source_num))
-            # Fill non-diagonal elements with the reshaped turning fractions
-            p_square[self.mask] = p.flatten()
-            p = p_square
-
-            weighted_s_frac = p * s_tiled.T  # 2
-            row_sums = np.sum(weighted_s_frac, axis=0, keepdims=True)  # 2
-            weighted_s = weighted_s_frac / np.where(row_sums != 0, row_sums, 1e-5)  # 2
-            weighted_sr = r * weighted_s  # 2
-
-            flows_list = []
-            for i in range(self.edge_num):
-                source_idx = i // (self.dest_num - 1)
-                destination_idx = i % (self.dest_num - 1)
-                g_ij = min(
-                    self.turning_fractions[i] * s[source_idx],
-                    weighted_sr[source_idx][self.mask[source_idx, :]][destination_idx],
-                )  # do not use min # 2
-                flows_list.append(g_ij)
-            flows = self.A_ub[:, : self.edge_num] @ np.floor(np.array(flows_list))
+            # The mask orders non-U-turn movements in the same order as A_ub.
+            demand = np.zeros(self.mask.shape)
+            demand[self.mask] = self.turning_fractions
+            demand *= s[:, None]
+            totals = demand.sum(axis=0)
+            totals[totals == 0] = 1e-5
+            allocation = (demand / totals) * r
+            movements = np.floor(np.minimum(demand, allocation)[self.mask])
+            flows = self.A_ub[:, : self.edge_num] @ movements
             self.q = np.maximum(0, flows)
             return
         else:

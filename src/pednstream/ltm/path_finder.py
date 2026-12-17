@@ -669,6 +669,18 @@ class PathFinder:
                 continue
 
             n = len(down_nodes)
+            if n == 1 and std_dev == 0:
+                # Preserve rounding of exp(u) * (1 / exp(u)) before flow flooring.
+                down, dist = next(iter(down_nodes.items()))
+                key = (node_id, down)
+                density = density_cache.get(key, 0.0)
+                capacity = capacity_cache.get(key, 100.0)
+                u = (alpha * dist / (dist + 1e-6) + beta * density
+                     - omega * capacity / (capacity + 1e-6))
+                value = math.exp(neg_temp * u)
+                od_probs[up_node, down] = value * (1.0 / value) if value > 0 else 1.0
+                continue
+
             # Build lists of turns, distances, densities, capacities using
             # plain Python — avoids np.array overhead for tiny n (typically 2-3)
             turns = []
@@ -813,8 +825,8 @@ class PathFinder:
         """
         fract = node.turning_fractions.reshape(node.dest_num, node.source_num - 1)
 
-        for i in range(node.dest_num):
-            row_sum = np.sum(fract[i])
+        row_sums = fract.sum(axis=1)
+        for i, row_sum in enumerate(row_sums):
 
             if np.abs(row_sum - 1) > 1e-3:
                 if row_sum > 1e-6:
@@ -827,7 +839,7 @@ class PathFinder:
                     # No information available - use equal probabilities
                     fract[i] = np.ones(node.source_num - 1) / (node.source_num - 1)
 
-        node.turning_fractions = fract.flatten()
+        node.turning_fractions = fract.ravel()
         return node.turning_fractions
 
     def _ensure_od_flow_cache(self, time_step: int, od_manager):

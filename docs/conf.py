@@ -26,6 +26,16 @@ extensions = [
     'sphinx.ext.autosummary',
 ]
 
+# API reference (docs/api): autosummary writes one page per object to docs/api/generated
+# (rebuilt on every build, not kept in git), and autodoc fills them from the docstrings,
+# which napoleon reads in Google style.
+autosummary_generate = True
+autodoc_member_order = "bysource"
+autoclass_content = "both"  # class docstring plus __init__ (constructor arguments)
+autodoc_typehints = "description"
+napoleon_google_docstring = True
+napoleon_numpy_docstring = False
+
 # MyST parser configuration
 myst_enable_extensions = [
     "amsmath",

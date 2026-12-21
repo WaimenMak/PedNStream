@@ -229,6 +229,7 @@ def read_scenario(path: str | os.PathLike) -> ScenarioParams:
     """Read and validate a scenario configuration from a YAML file.
 
     Optional data files in the same folder are picked up automatically:
+
     - adj_matrix.npy: the adjacency matrix, unless the YAML defines one.
     - edge_distances.pkl: link lengths, {(i, j): length}. Both directions of a link get
       the (i, j), i < j, length. A length set in the YAML ``links`` section wins.

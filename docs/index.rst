@@ -16,6 +16,7 @@ documentation for details.
    :caption: Overview
 
    ./overview
+   ./quick-start
 
 .. toctree::
    :maxdepth: 2
@@ -23,6 +24,7 @@ documentation for details.
 
    ./user/simulation
    ./user/visualization
+   ./user/logging
    ./user/ltm
 
 .. toctree::
@@ -31,11 +33,10 @@ documentation for details.
 
    ./developer/scope
    ./developer/architecture
-   ./developer/testing
+   .. ./developer/testing
 
 .. toctree::
    :maxdepth: 2
-   :caption: API Reference:
+   :caption: API Reference
 
-   
-
+   ./api/index

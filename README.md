@@ -79,14 +79,14 @@ network:
 simulation:
   unit_time: 10
   simulation_steps: 500
-  default_link:
-    length: 50
-    width: 1
-    free_flow_speed: 1.5
-    k_critical: 2
-    k_jam: 6
+default_link:
+  length: 50
+  width: 1
+  free_flow_speed: 1.5
+  k_critical: 2
+  k_jam: 6
 demand:
-  origin_0:
+  origin_1:
     peak_lambda: 15
     base_lambda: 5
 ```

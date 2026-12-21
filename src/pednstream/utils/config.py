@@ -12,12 +12,13 @@ import pickle
 import yaml
 import numpy as np
 from pathlib import Path
-from typing import Dict, Any, Optional, Mapping
+from typing import Dict, Any, Iterable, Optional, Mapping
 from pednstream.exceptions import RequiredConfigError, InvalidConfigError
 from pednstream.log import level_number
 from pednstream.ltm.network import NetworkConfig
+from pednstream.ltm.od_manager import BUILT_IN_PATTERNS, DEFAULT_PATTERN, DemandConfig
 from pednstream.ltm.path_finder import PathFinderParams  # defined with the PathFinder
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 
 # Expected filename of the adjacency matrix when
 # provided as a separate file.
@@ -26,11 +27,31 @@ ADJ_MATRIX_FILENAME = "adj_matrix.npy"
 EDGE_DISTANCES_FILENAME = "edge_distances.pkl"  # {(i, j): length}, sets link lengths
 NODE_POSITIONS_FILENAME = "node_positions.json"  # {"node_id": [x, y]}, used for plots
 
+# Link parameters of the default_link section and of each links.<i_j> entry. Any other
+# key is an error (see validate_config). Required ones must be in default_link; optional
+# ones default to these values (None: the gate width defaults to the link width).
+REQUIRED_LINK_PARAMETERS = ("length", "width", "free_flow_speed", "k_critical", "k_jam")
+OPTIONAL_LINK_PARAMETERS = {
+    "gamma": 2e-3,
+    "bi_factor": 1,
+    "fd_type": "yperman",
+    "speed_noise_std": 0,
+    "activity_probability": 0.0,
+    "front_gate_width": None,
+    "back_gate_width": None,
+}
+LINK_PARAMETERS = REQUIRED_LINK_PARAMETERS + tuple(OPTIONAL_LINK_PARAMETERS)
+
+# Keys of the simulation section (see read_scenario).
+SIMULATION_KEYS = (
+    "simulation_steps", "unit_time", "seed", "log_level", "assign_flows_type", "path_finder",
+)
+
 @dataclass
 class SimulationConfig:
     """Configuration for simulation runtime and parameters."""
     simulation_steps: int
-    unit_time: int
+    unit_time: float
     assign_flows_type: str
     seed: Optional[int] 
     path_finder: PathFinderParams
@@ -39,16 +60,20 @@ class SimulationConfig:
     log_level: Optional[str] = None  # level of every PedNStream logger; None: leave it as is
 
 class DemandParams:
-    """Dataclass for demand parameters."""
+    """Demand settings of one origin: its ``demand.origin_<id>`` section, as attributes.
+
+    Any key is kept, since custom demand patterns may read their own keys. Built-in
+    patterns read the DemandConfig fields (see ltm.od_manager).
+    """
 
     def __init__(self, **kwargs):
-        """Initialize DemandSpec with default values and override with kwargs."""
+        """Store every setting as an attribute of the same name."""
         for k, v in kwargs.items():
             setattr(self, k, v)
 
 @dataclass(frozen=True)
 class ScenarioParams:
-    """Normilized scenario specification from YAML config.
+    """Normalized scenario specification from YAML config.
 
     Contains all the parameters needed to initialize a Network instance and run a simulation.
     """
@@ -61,6 +86,8 @@ class ScenarioParams:
     demand: Mapping[int, DemandParams]
     controller_nodes: Optional[frozenset[int]]
     controller_links: Optional[frozenset[tuple[int, int]]]
+    # TODO: controller_schedule is not set by read_scenario and not read anywhere;
+    # to be reviewed by an expert (keep for a future feature, or remove).
     controller_schedule: Optional[Mapping[int, Any]] = field(default_factory=dict)
     seed: int | None = None
     log_level: str | None = None
@@ -68,6 +95,8 @@ class ScenarioParams:
     path_finder: PathFinderParams = field(default_factory=PathFinderParams)
     adjacency_matrix: np.ndarray | None = None
     od_flows: Optional[Mapping[tuple[int, int], float]] = None
+    # TODO: links is not set by read_scenario and not read anywhere (link settings are in
+    # link_overrides); to be reviewed by an expert (keep or remove).
     links: Optional[Mapping[tuple[int, int], Mapping[str, Any]]] = None
     positions: Optional[Mapping[int, tuple[float, float]]] = None
 
@@ -87,19 +116,6 @@ class ScenarioParams:
         ))
         return None
 
-    def adjancency_matrix_from_file(self, path: Path) -> None:
-        """Load adjacency matrix from a .npy file.
-        
-        Args:
-            path (Path): Path to the .npy file containing the adjacency matrix.
-        """
-        object.__setattr__(
-            self,
-            "adjacency_matrix",
-            np.load(Path(path).as_posix())
-        )
-        return None
-    
 
 def _load_od_flows_from_csv(
     csv_path: Path,
@@ -174,7 +190,7 @@ def _with_edge_lengths(
     """Add a length to every link of the adjacency matrix that has a distance.
 
     Each link gets the (i, j), i < j, distance (or (j, i) if only that one exists), for
-    both directions, as the original network generator did. Entries that are not links
+    both directions, so a street has the same length both ways. Entries that are not links
     of the adjacency matrix are ignored. A link listed in the YAML ``links`` section (in
     either direction) keeps its key, and a length set there wins.
     """
@@ -383,14 +399,14 @@ def _validate_links(
             )
 
 
-def validate_config(
-    config: Dict[str, Any], adjacency_matrix: Optional[np.ndarray] = None
-) -> None:
+def validate_config(config: Dict[str, Any]) -> None:
     """Validate structure of configuration parameters.
+
+    Link overrides are checked against the adjacency matrix separately, once it is known
+    (see read_scenario and _validate_links).
 
     Args:
         config: Configuration dictionary to validate
-        adjacency_matrix: Optional adjacency matrix for validating link overrides
 
     Raises:
         RequiredConfigError: If required section/field is missing
@@ -399,16 +415,16 @@ def validate_config(
     required_fields = {
         "network": ["origin_nodes"],
         "simulation": ["simulation_steps", "unit_time"],
-        "default_link": ["length", "width", "free_flow_speed", "k_critical", "k_jam"],
+        "default_link": REQUIRED_LINK_PARAMETERS,
     }
 
-    for section, fields in required_fields.items():
+    for section, names in required_fields.items():
         if section not in config:
             raise RequiredConfigError(
                 f"Missing required section in configuration: {section}"
             )
 
-        for name in fields:
+        for name in names:
             if name not in config[section]:
                 raise RequiredConfigError(
                     f"Missing required field in configuration: {name} in section {section}"
@@ -416,10 +432,41 @@ def validate_config(
     _validate_od_flows(config)
     _validate_od_flows_csv(config)
     _validate_demand(config)
-    _validate_links(config, adjacency_matrix=adjacency_matrix)
+    _validate_known_keys(config)
     _validate_log_level(config)
     _validate_path_finder(config)
     return None
+
+
+def _reject_unknown_keys(section: str, values: Any, valid: Iterable[str]) -> None:
+    """Raise InvalidConfigError if a mapping has keys that are not in valid."""
+    if not isinstance(values, Mapping):
+        return
+    valid = list(valid)
+    unknown = sorted(set(values) - set(valid), key=str)
+    if unknown:
+        raise InvalidConfigError(
+            f"{section}: unknown parameter(s) {unknown}; valid ones are {valid}"
+        )
+
+
+def _validate_known_keys(config: Dict[str, Any]) -> None:
+    """Reject unknown keys, so that typos (e.g. ``k_jamm``) are not silently ignored.
+
+    Checked sections: simulation, default_link, each links.<i_j> entry, and each
+    demand.origin_<id> whose pattern is built in (or not given: the default is built in).
+    Custom patterns receive the whole demand section and may read any key. The
+    simulation.path_finder keys are checked by _validate_path_finder.
+    """
+    _reject_unknown_keys("simulation", config["simulation"], SIMULATION_KEYS)
+    _reject_unknown_keys("default_link", config["default_link"], LINK_PARAMETERS)
+    for link_key, values in (config.get("links") or {}).items():
+        _reject_unknown_keys(f"links.{link_key}", values, LINK_PARAMETERS)
+
+    demand_keys = [f.name for f in fields(DemandConfig)]
+    for origin_key, values in (config.get("demand") or {}).items():
+        if isinstance(values, Mapping) and values.get("pattern", DEFAULT_PATTERN) in BUILT_IN_PATTERNS:
+            _reject_unknown_keys(f"demand.{origin_key}", values, demand_keys)
 
 
 def _validate_log_level(config: Dict[str, Any]) -> None:
@@ -443,28 +490,11 @@ def _validate_path_finder(config: Dict[str, Any]) -> None:
 
 # BUILDS:
 
-def _assemble_network_config(params: Dict[str, Any], config: Dict[str, Any]) -> Dict[str, Any]:
-    """Assemble the network configuration dictionary."""
-    network_config = {
-        "params": params,
-        "origin_nodes": config["network"]["origin_nodes"],
-        "destination_nodes": config["network"].get("destination_nodes", []),
-    }
-
-    if "adjacency_matrix" in config["network"]:
-        network_config["adjacency_matrix"] = np.array(
-            config["network"]["adjacency_matrix"]
-        )
-    else: # assign None
-        network_config["adjacency_matrix"] = None
-
-    return network_config
-
 def _build_link_configs(
     adjacency_matrix: np.ndarray,
     default_link: Dict[str, Any],
     links_overrides: Mapping[tuple[int, int], Mapping[str, Any]],
-    unit_time: int,
+    unit_time: float,
     controller_links: frozenset[tuple[int, int]] = frozenset(),
 ) -> list:
     """Build a list of LinkConfig objects from the adjacency matrix.
@@ -509,6 +539,12 @@ def _build_link_configs(
                 or reverse_key in controller_links
             )
 
+            link_params = {name: merged_params[name] for name in REQUIRED_LINK_PARAMETERS}
+            link_params.update(
+                (name, merged_params.get(name, default))
+                for name, default in OPTIONAL_LINK_PARAMETERS.items()
+            )
+
             # Build forward LinkConfig (i → j)
             forward_config = LinkConfig(
                 start_node=i,
@@ -516,39 +552,22 @@ def _build_link_configs(
                 link_id=(i, j),
                 unit_time=unit_time,
                 is_controller=is_controller,
-                length=merged_params["length"],
-                width=merged_params["width"],
-                free_flow_speed=merged_params["free_flow_speed"],
-                k_critical=merged_params["k_critical"],
-                k_jam=merged_params["k_jam"],
-                gamma=merged_params.get("gamma", 2e-3),
-                bi_factor=merged_params.get("bi_factor", 1),
-                fd_type=merged_params.get("fd_type", "yperman"),
-                speed_noise_std=merged_params.get("speed_noise_std", 0),
-                activity_probability=merged_params.get("activity_probability", 0.0),
-                front_gate_width=merged_params.get("front_gate_width"),
-                back_gate_width=merged_params.get("back_gate_width"),
+                **link_params,
             )
 
-            # Build reverse LinkConfig (j → i) — swap front/back gate widths
+            # Build reverse LinkConfig (j → i): its front gate is the forward link's back
+            # gate, and the other way round
             reverse_config = LinkConfig(
                 start_node=j,
                 end_node=i,
                 link_id=(j, i),
                 unit_time=unit_time,
                 is_controller=is_controller,
-                length=merged_params["length"],
-                width=merged_params["width"],
-                free_flow_speed=merged_params["free_flow_speed"],
-                k_critical=merged_params["k_critical"],
-                k_jam=merged_params["k_jam"],
-                gamma=merged_params.get("gamma", 2e-3),
-                bi_factor=merged_params.get("bi_factor", 1),
-                fd_type=merged_params.get("fd_type", "yperman"),
-                speed_noise_std=merged_params.get("speed_noise_std", 0),
-                activity_probability=merged_params.get("activity_probability", 0.0),
-                front_gate_width=merged_params.get("back_gate_width"),   # swapped
-                back_gate_width=merged_params.get("front_gate_width"),   # swapped
+                **{
+                    **link_params,
+                    "front_gate_width": link_params["back_gate_width"],
+                    "back_gate_width": link_params["front_gate_width"],
+                },
             )
 
             link_configs.append(forward_config)
@@ -561,22 +580,19 @@ def _build_node_configs(
     adjacency_matrix: np.ndarray,
     origin_nodes: list,
     destination_nodes: list,
-    demand_config: Dict[str, Any] = {},
     controller_nodes: set = set(),
 ) -> list:
     """Build a list of NodeConfig objects from the adjacency matrix.
 
-    Determines node_type ("onetoone" or "regular") based on connection counts
-    and origin/destination membership, mirroring Network._create_nodes() logic.
-    For origin nodes, parses the demand profile from the YAML config.
+    The node type is left as None, so the Network derives it from the adjacency matrix
+    and the origin/destination nodes (see node.node_type). Demand is not set here: the
+    Simulation generates it from the demand section.
 
     Args:
         adjacency_matrix: NxN numpy array of 0s and 1s.
-        origin_nodes: List of origin node IDs.
-        destination_nodes: List of destination node IDs.
-        demand_config: The "demand" section from the YAML config, e.g.
-            {"origin_0": {"pattern": "sudden_demand", "peak_lambda": 20, ...}}.
-        controller_nodes: Optional set of node IDs that act as controllers.
+        origin_nodes: List of origin node IDs. Not used (see above).
+        destination_nodes: List of destination node IDs. Not used (see above).
+        controller_nodes: Optional set of controller node IDs (gate control).
 
     Returns:
         List of NodeConfig dataclass instances.
@@ -585,29 +601,13 @@ def _build_node_configs(
 
     if controller_nodes is None:
         controller_nodes = set()
-    if demand_config is None:
-        demand_config = {}
 
     node_configs = []
     num_nodes = adjacency_matrix.shape[0]
 
     for node_id in range(num_nodes):
-        incoming_count = int(np.sum(adjacency_matrix[:, node_id]))
-        outgoing_count = int(np.sum(adjacency_matrix[node_id, :]))
-
-        is_od = node_id in origin_nodes or node_id in destination_nodes
-
-        # Determine node_type — same logic as Network._create_nodes()
-        if incoming_count == 2 and outgoing_count == 2:
-            node_type = "regular" if is_od else "onetoone"
-        elif incoming_count == 1 and outgoing_count == 1:
-            node_type = "onetoone"
-        else:
-            node_type = "regular"
-            
         node_config = NodeConfig(
             id=node_id,
-            type=node_type,
             is_controller=node_id in controller_nodes,
         )
         node_configs.append(node_config)
@@ -646,7 +646,6 @@ def build_configs(params: ScenarioParams, positions=None) -> dict[str, NetworkCo
         adjacency_matrix=adjacency_matrix,
         origin_nodes=params.origin_nodes,
         destination_nodes=params.destination_nodes,
-        demand_config=params.demand,
         controller_nodes= controller_nodes
     )
 
@@ -701,14 +700,3 @@ def load_config(path: str | os.PathLike) -> dict:
     scenario_params = read_scenario(path)
     configs = build_configs(scenario_params)
     return configs
-    
-
-if __name__ == "__main__":
-    # Example usage
-    config_path = "tests/data/delft/sim_params.yaml"
-    configs =load_config(config_path)
-    print(type(configs))
-    print(type(configs["network"]))
-    print(type(configs["simulation"]))
-
-

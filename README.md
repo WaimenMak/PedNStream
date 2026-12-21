@@ -14,28 +14,27 @@ PedNStream is a light-weight/Python-native pedestrian traffic simulation tool ba
 
 ## Modular Design
 
-### Network Module (`src/LTM/network.py`)
-The central component managing the simulation network and execution:
-- Flow assignment based in link's sending and receiving flow
-- Step-by-step simulation execution
+### Network Module (`src/pednstream/ltm/network.py`)
+Holds the network of links and nodes and loads it one time step at a time:
+- Flow assignment based on the links' sending and receiving flows
 - Integration of links and nodes
 
-### Link Module (`src/LTM/link.py`)
+### Link Module (`src/pednstream/ltm/link.py`)
 Models physical pathways with properties like:
 - Length and width
 - Free-flow speed
 - Critical and jam densities
 - Bi-directional flow support
 
-### Node Module (`src/LTM/node.py`)
+### Node Module (`src/pednstream/ltm/node.py`)
 Handles intersection points and decision making:
 - Flow distribution between connected links
 - Turning fraction calculation
 
-### Path Finding (`src/LTM/path_finder.py`)
+### Path Finding (`src/pednstream/ltm/path_finder.py`)
 Manages route choice and navigation:
 - K shortest paths between origins and destinations
-- Route choise based in utility function
+- Route choice based on a utility function
 
 ## Quick Start
 

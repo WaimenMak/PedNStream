@@ -1,4 +1,5 @@
 ![Coverage Badge](badges/coverage.svg)
+[![TUDelft DCC](https://img.shields.io/badge/tu_delft-DCC-black?style=flat&label=TU%20Delft&labelColor=%23000000%20&color=%2300A6D6)](https://dcc.tudelft.nl)
 # PedNStream: Pedestrian Network Flow Simulator
 
 PedNStream is a light-weight/Python-native pedestrian traffic simulation tool based on the Link Transmission Model (LTM). It enables modeling and simulation of pedestrian movements through complex networks, providing insights into crowd dynamics and flow behaviors.
@@ -315,3 +316,15 @@ Contributions are welcome! Please check the issues page for current development 
 ## License
 
 PedNStream is released under the MIT License. See the [LICENSE](./LICENSE) file for details.
+
+### Author Contributions
+| [Role](https://credit.niso.org/contributor-roles-defined/) | Author                                                                                                |
+| ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| Conceptualization                                          | Mai, W. |
+| Investigation                                              | Mai, W.          |
+| Software                                                   | Mai, W. Garcia Alvarez, |
+
+
+## Acknowlegdements
+
+> - The design and development of *SedTRAILS Software* was supported by the [Digital Competence Centre](https://dcc.tudelft.nl/), Delft University of Technology.

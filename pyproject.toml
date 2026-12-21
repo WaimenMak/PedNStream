@@ -19,7 +19,7 @@ authors = [
   { name = "Weiming Mai", email = "id@tudelft.nl" },
   # Add more authors as needed
 ]
-maintainers = [{ name = "John Doe", email = "user@tudelft.nl" }]
+maintainers = [{ name = "Weiming Mai", email = "w.m.mai@tudelft.nl" }]
 description = "PedNStream is a light-weight/Python-native pedestrian traffic simulation tool based on the Link Transmission Model (LTM)"
 readme = "README.md"
 license = "MIT"

@@ -118,8 +118,8 @@ def _saved_steps(simulation: Simulation) -> int:
 def link_records(simulation: Simulation) -> Iterator[tuple[str, dict]]:
     """Yield ``("u-v", entry)`` for each link: the content of ``link_data.json``, one link at a time.
 
-    Gate widths are included for links that start or end at a controller (gater) node, and
-    separator widths for separators.
+    Gate widths are included for links that start or end at a controller node (gater, see
+    ltm.simulation), and separator widths for separators (controller links).
     """
     end = _saved_steps(simulation)
     gaters = set(simulation.controller_gaters)
@@ -132,7 +132,8 @@ def link_records(simulation: Simulation) -> Iterator[tuple[str, dict]]:
             "k_critical": link.k_critical,
             "k_jam": link.k_jam,
         }
-        # Gate widths around gater nodes (for visualization); key order as in earlier files.
+        # Gate widths of the links around controller nodes (gaters), for visualization. The
+        # key order matches the files written by earlier versions of PedNStream.
         gates = ("back", "front") if u in gaters else ("front", "back") if v in gaters else ()
         for gate in gates:
             entry[f"{gate}_gate_width"] = getattr(link, f"{gate}_gate_width_data")[:end].tolist()

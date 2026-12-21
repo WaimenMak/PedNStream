@@ -1,10 +1,11 @@
+from typing import Optional
+
 import numpy as np
 from scipy.optimize import linprog
 
 
-def solve(node, s: np.ndarray, r: np.ndarray, type: str = "classic") -> np.ndarray:
-    """
-    Compute the flow vector q for the given node.
+def solve(node, s: np.ndarray, r: np.ndarray, type: str = "classic") -> Optional[np.ndarray]:
+    """Compute the flow vector q for the given node.
 
     Args:
         node: The Node instance (must have .type and relevant attributes).
@@ -13,7 +14,8 @@ def solve(node, s: np.ndarray, r: np.ndarray, type: str = "classic") -> np.ndarr
         type: Solver variant — "classic" or "optimal" (only used for regular nodes).
 
     Returns:
-        q: Flow vector of shape (source_num + dest_num,).
+        q: Flow vector of shape (source_num + dest_num,), or None when the "optimal"
+        solver fails: the node then keeps its previous flows (see Node.assign_flows).
     """
     if node.type == "onetoone":
         return _solve_onetoone(node, s, r)
@@ -26,9 +28,7 @@ def solve(node, s: np.ndarray, r: np.ndarray, type: str = "classic") -> np.ndarr
 # One-to-one node solver
 # ------------------------------------------------------------------
 def _solve_onetoone(node, s: np.ndarray, r: np.ndarray) -> np.ndarray:
-    """
-    flows = q = [S0, S1, R0, R1], S1 and R1 are virtual links
-    """
+    """Flows = q = [S0, S1, R0, R1], S1 and R1 are virtual links."""
     flows = np.array(
         [
             np.min([s[0], r[1]]),
@@ -38,15 +38,24 @@ def _solve_onetoone(node, s: np.ndarray, r: np.ndarray) -> np.ndarray:
         ]
     )
     if np.any(flows < 0):
+        # A dedicated exception (e.g. a SimulationError in pednstream/exceptions.py)
+        # would be a better choice than Warning, which is meant for warnings.warn.
         raise Warning(f"Negative flows detected: {flows}")
-        # the methods below return data with the same shape as q.
     return flows
 
 # ------------------------------------------------------------------
 # Regular node solver
 # ------------------------------------------------------------------
 
-def _solve_regular(node, s: np.ndarray, r: np.ndarray, type: str = "classic") -> np.ndarray:
+def _solve_regular(
+    node, s: np.ndarray, r: np.ndarray, type: str = "classic"
+) -> Optional[np.ndarray]:
+    """Flows of a regular node with the "classic" or "optimal" solver.
+
+    Returns:
+        The flow vector q, or None when the "optimal" solver fails (keep the previous
+        flows, see Node.assign_flows).
+    """
     if type == "optimal":
         return _solve_regular_optimal(node, s, r)
     elif type == "classic":
@@ -54,7 +63,16 @@ def _solve_regular(node, s: np.ndarray, r: np.ndarray, type: str = "classic") ->
     else:
         raise ValueError(f"Invalid type: {type}")
 
-def _solve_regular_optimal(node, s: np.ndarray, r: np.ndarray) -> np.ndarray:
+def _solve_regular_optimal(node, s: np.ndarray, r: np.ndarray) -> Optional[np.ndarray]:
+    """Flows of a regular node from a linear program.
+
+    It maximises the total flow, with a penalty (weight node.w) for deviating from the
+    turning fractions.
+
+    Returns:
+        The flow vector q, or None when the linear program fails: the node then keeps
+        its previous flows (see Node.assign_flows).
+    """
     A_eq =_build_matrix_A_eq(
         node.turning_fractions, node.edge_num, node.dest_num
     )
@@ -82,14 +100,19 @@ def _solve_regular_optimal(node, s: np.ndarray, r: np.ndarray) -> np.ndarray:
         return np.maximum(0, flows)
     return None
 
-def _build_matrix_A_eq(turning_fractions: np.ndarray, edge_num: int, dest_num: int) -> np.ndarray:
-    """
-    Build the turning fractions matrix A_eq.
+def _build_matrix_A_eq(
+    turning_fractions: Optional[np.ndarray], edge_num: int, dest_num: int
+) -> Optional[np.ndarray]:
+    """Build the turning fractions matrix A_eq.
 
     Args:
         turning_fractions: Array of turning fraction values
         edge_num: Number of edges
         dest_num: Number of destination links
+
+    Returns:
+        The matrix A_eq, or None without turning fractions (the linear program then has
+        no equality constraints).
     """
     if turning_fractions is None:
         return None

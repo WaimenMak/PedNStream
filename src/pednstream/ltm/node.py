@@ -10,6 +10,37 @@ from pednstream.ltm.link import VirtualLink, VirtualLinkCreator, virtual_link_co
 
 logger = logging.getLogger(__name__)  # per-step code: lazy "%s" arguments only
 
+# Node types, which decide how flows are assigned at the node (see solver.solve).
+NODE_TYPES = ("onetoone", "regular")
+
+
+def node_type(incoming_links: int, outgoing_links: int, is_od: bool) -> str:
+    """Type of a node, from its physical links and whether it is an origin/destination.
+
+    A "onetoone" node has exactly two incoming and two outgoing links once its virtual
+    links are added: each incoming link has a single onward link, so flows are assigned
+    directly. Any other node is "regular" and uses the node model with turning fractions.
+
+    - 2 in and 2 out (a node between two neighbours): "onetoone", unless it is an
+      origin/destination, whose virtual links add a third pair: then "regular".
+    - 1 in and 1 out (a dead end, which gets virtual links): "onetoone".
+    - otherwise: "regular".
+
+    Args:
+        incoming_links (int): number of physical links that end at the node.
+        outgoing_links (int): number of physical links that start at the node.
+        is_od (bool): whether the node is an origin or a destination.
+
+    Returns:
+        str: "onetoone" or "regular".
+    """
+    if incoming_links == 2 and outgoing_links == 2:
+        return "regular" if is_od else "onetoone"
+    if incoming_links == 1 and outgoing_links == 1:
+        return "onetoone"
+    return "regular"
+
+
 @dataclass(frozen=True)
 class NodeConfig:
     """Static configuration for a Node. Only holds values known before simulation starts.
@@ -17,15 +48,37 @@ class NodeConfig:
     Dynamic/runtime state (q, A_ub, mask, source_num, dest_num, edge_num,
     virtual links) lives on Node itself. Route-choice state (turn probabilities and the
     OD pairs per turn) is kept by the PathFinder, see path_finder.NodeTurnState.
+
+    ``type`` is "onetoone" or "regular" (see node_type). The default, None, lets the
+    Network derive it from the adjacency matrix; a given value is used as is.
+
+    ``turning_fractions`` and ``demand`` are optional and only useful for networks built in
+    code; the configuration loader (``pednstream.utils.config``) never sets them:
+
+    - ``turning_fractions``: starting turning fractions, a flat array of length ``edge_num``
+      (incoming x outgoing links, without U-turns) in the order the node model uses (see
+      solver.py). They are used every step unless route choice updates them (a PathFinder
+      does so for intersections on its routes). None: equal shares, set by
+      ``Network.network_loading`` at the first step.
+    - ``demand``: has no effect on a run. ``Network.allocate()`` resets the demand of every
+      origin node to zeros; assign it afterwards with ``Network.set_demand()`` (the
+      Simulation does this from the demand section of the configuration).
     """
     id: int
-    type: str = "regular" 
-    gate_width: Optional[float] = None
-    turning_fractions: Optional[np.ndarray] = None
-    demand: Optional[np.ndarray] = None  # demand profile for origin node
+    type: Optional[str] = None
+    turning_fractions: Optional[np.ndarray] = None  # starting turning fractions, see above
+    demand: Optional[np.ndarray] = None  # overwritten by Network.allocate(), see above
     M: Optional[float] = 1e6            # penalty term for destination node
     w: Optional[float] = 1e-2           # penalty term for turning fractions
-    is_controller: bool = False         # whether this node is a controller, can be used to populate Network's controllers list
+    is_controller: bool = False         # whether this node is a controller node (gate control)
+
+    def __post_init__(self) -> None:
+        """Check that a given node type is a known one."""
+        if self.type is not None and self.type not in NODE_TYPES:
+            raise ValueError(
+                f"Node {self.id}: type must be one of {list(NODE_TYPES)} or None "
+                f"(derived from the network), got {self.type!r}."
+            )
 
 
 class Node:
@@ -39,7 +92,10 @@ class Node:
         self.demand = node_config.demand              # demand profile for origin node
         self.M = node_config.M                        # penalty for destination node
         self.w = node_config.w                        # penalty for turning fractions
-        self.gate_width = node_config.gate_width
+        # "onetoone" or "regular". The Network derives it when the config gives None,
+        # see Network._create_nodes.
+        self._type = node_config.type
+        self.is_controller = node_config.is_controller  # whether this is a controller node (gate control)
 
         # --- Link containers (populated externally by Network) ---
         self.incoming_links: list = []
@@ -51,47 +107,16 @@ class Node:
         self.q = None           # flows for each edge, set in assign_flows
         self.A_ub = None        # LP constraint matrix, built in get_matrix_A
         self.mask = None        # boolean mask, built in init_mask
-        self._type = ""    # TODO: see fixme below. # "onetoone" or "regular"
 
-        self.is_controller = node_config.is_controller # whether this node is a controller, can be used to populate Network's controllers list
     # ------------------------------------------------------------------
-    # Properties: always in sync with the actual link lists — no stale
-    # state and no need to call init_node() just to read these values.
+    # Properties: computed from the link lists, so they are always in sync
+    # with them (no stored counts that could go stale).
     # ------------------------------------------------------------------
 
     @property
-    def type(self):
-        """Return the type of the node."""
+    def type(self) -> Optional[str]:
+        """Type of the node, "onetoone" or "regular" (see node_type); read-only."""
         return self._type
-    
-    @type.setter
-    # FIXME: The type can be determine when creating the NodeConfigs, 
-    # Consider removing this property and setter here, and make it a responsibilbility of the inputs parser (see PR)
-    def type(self, value) -> None:
-        """Set the type of the node based on the adjacency matrix and origin/destination nodes."""
-        try:
-            adjacency_matrix, origin_nodes, destination_nodes = value 
-        except ValueError:
-            raise ValueError("Value must be a tuple of (adjacency_matrix, origin_nodes, destination_nodes)")
-        else:
-            incoming_links = np.sum(adjacency_matrix[: self.id])
-            outgoing_links = np.sum(adjacency_matrix[self.id :])
-        
-            # node type rules
-            if incoming_links >= 2 and outgoing_links >= 2:
-                if self.id in origin_nodes or self.id in destination_nodes:
-                    self._type = "regular"
-                    # Create virtual Node
-                    # FIXME: move creation of virtual links to be created in a separated method.
-                    # self._create_origin_destination(node_config) # These Are Links. 
-                else:  # do not create virtual links 
-                    self._type = "onetoone"  
-
-            elif incoming_links == 1 and outgoing_links ==1:
-                self._type = "onetoone"
-                # create virtual Node
-                # self._create_origin_destination(node_config)
-            return None
 
     @property
     def source_num(self) -> int:
@@ -117,13 +142,6 @@ class Node:
     def edge_num(self) -> int:
         """Number of turning edges (excludes U-turn from each source)."""
         return self.dest_num * self.source_num - self.source_num
-
-    def get_outgoing_link_to(self, down_node_id):
-        """Return the outgoing link from this node to a downstream node id."""
-        for link in self.outgoing_links:
-            if link.end_node is not None and link.end_node == down_node_id:
-                return link
-        return None
 
     def create_virtual_links(self) -> None:
         """Create a pair of virtual links (in/out) for an origin/destination node.
@@ -258,6 +276,8 @@ class Node:
                 r[j] = link.calculate_receiving_flow(time_step, with_reverse=True)
 
         if np.any(s < 0) or np.any(r < 0):
+            # TODO: A dedicated exception (e.g. a SimulationError in pednstream/exceptions.py)
+            # would be a better choice than Warning, which is meant for warnings.warn.
             raise Warning(
                 f"Negative flows detected at time step {time_step}: s={s}, r={r}"
             )

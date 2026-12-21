@@ -1,9 +1,13 @@
-"""Module for defining the Network class, which represents a transportation network with nodes, links, and demand functions."""
+"""The Network: nodes and links built from a NetworkConfig, and one time step of network loading.
 
-from dataclasses import dataclass, field
+The Network holds the topology and the time-series state of links and nodes. Demand,
+OD flows and route choice belong to a simulation run (see simulation.Simulation).
+"""
+
+from dataclasses import dataclass, field, replace
 from typing import List, Optional, Dict, Protocol
 from numpy import ndarray
-from pednstream.ltm.node import Node, NodeConfig
+from pednstream.ltm.node import Node, NodeConfig, node_type
 from pednstream.ltm.link import LinkConfig, Link, RegularCreator, SeparatorCreator
 
 class RouteChoice(Protocol):
@@ -44,29 +48,7 @@ class Network:
         self.links: Dict[tuple[int, int], Link] = {} # Dictionary to hold Link objects, keyed by link ID (start, end)
         self._simulation_steps: Optional[int] = None # Set by allocate(); the topology does not depend on it.
         self._loading_order: List[int] = [] # Order in which nodes are processed each step, see _discovery_order().
-        self._controllers: List[int] = [] # List to hold IDs of nodes that are controllers, can be populated based on node configurations. Used by the PathFinder. TODO: consider implementing dependency inversion.
-        self._controller_gaters: List[int] = [] # Info passed by the user. TODO: Consider removing it.  
 
-    @property
-    def controllers(self):
-        """Nodes defines as controllers in the network."""
-        if not self._controllers:
-            result = []
-            for node in self.nodes.values():
-                if node.is_controller is True:
-                    result.append(node.id)
-            self._controllers = result
-            self._controller_gaters = self._controllers.copy()
-            return self._controllers
-        else:
-           return self._controllers
-    
-    @property
-    def controller_gaters(self):
-        """Get the list of controller gaters."""
-        # TODO: consider removing it. 
-        return self._controller_gaters
- 
     @property
     def simulation_steps(self) -> int:
         """Number of steps the network state is currently allocated for."""
@@ -89,8 +71,9 @@ class Network:
     def _create_nodes(self) -> dict[int, Node]:
         """Create Node objects (topology only) based on the provided node configurations.
 
-        Origin/destination nodes get a pair of virtual links. No simulation state is
-        allocated here, see allocate().
+        A node gets the type of its NodeConfig or, when that is None, the type derived
+        from its links (see node.node_type). Origin/destination nodes and dead ends get a
+        pair of virtual links. No simulation state is allocated here, see allocate().
         """
         import numpy as np
         nodes = {}
@@ -114,16 +97,11 @@ class Network:
             )
             is_dead_end = len(neighbours) == 1
 
+            if node_config.type is None:
+                node_config = replace(
+                    node_config, type=node_type(incoming_links, outgoing_links, is_od)
+                )
             node = Node(node_config)
-
-            # Node type rules (same as depricated_network.Network._create_nodes).
-            # FIXME: the type setter on Node expects a tuple; types should come from NodeConfig (see node.py).
-            if incoming_links == 2 and outgoing_links == 2:
-                node._type = "regular" if is_od else "onetoone"
-            elif incoming_links == 1 and outgoing_links == 1:
-                node._type = "onetoone"
-            else:
-                node._type = "regular"
 
             # Virtual links act as entry/exit points: for origins/destinations and dead ends.
             if is_od or is_dead_end:
@@ -181,10 +159,10 @@ class Network:
     def _discovery_order(adjacency_matrix) -> List[int]:
         """Order in which network_loading processes the nodes.
 
-        Nodes are visited in the order the reference implementation (92fa2a3 /
-        v0.0.2-alpha) created them while scanning the upper triangle of the adjacency
-        matrix: node i, then each not yet seen neighbour j > i. Each node draws random
-        numbers when assigning flows, so this order keeps seeded runs reproducible.
+        Nodes are visited while scanning the upper triangle of the adjacency matrix:
+        node i, then each not yet seen neighbour j > i. Nodes draw random numbers from
+        NumPy's global generator when assigning flows, so this order decides the results
+        of a seeded run; changing it changes those results.
         """
         order: List[int] = []
         seen = set()
@@ -307,58 +285,3 @@ class Network:
 
         self.update_link_states(time_step)
         return None
-
-
-if __name__ == "__main__":
-    import numpy as np
-
-    # Example usage
-    # A simple 3-node corridor: 0 ⇄ 1 ⇄ 2. Every street is two links, one per direction,
-    # so the adjacency matrix is symmetric.
-    adjacency_matrix = np.array([
-        [0, 1, 0],
-        [1, 0, 1],
-        [0, 1, 0]
-    ])
-
-    link_configs = [
-        LinkConfig(
-            link_id=(i, j),
-            start_node=i,
-            end_node=j,
-            unit_time=1.0,
-            length=100.0,
-            width=3.5,
-            free_flow_speed=15.0,
-            k_critical=20.0,
-            k_jam=140.0
-        )
-        for i, j in [(0, 1), (1, 0), (1, 2), (2, 1)]
-    ]
-
-    node_configs = [
-        NodeConfig(id=0, type="origin", is_controller=False),
-        NodeConfig(id=1, type="regular", is_controller=False),
-        NodeConfig(id=2, type="destination", is_controller=False)
-    ]
-
-    positions = {0: (0, 0), 1: (100, 0), 2: (200, 0)}
-
-    config = NetworkConfig(
-        adjacency_matrix=adjacency_matrix,
-        links=link_configs,
-        nodes=node_configs,
-        origin_nodes=[0],
-        destination_nodes=[2],
-        positions=positions
-    )
-
-    # create(), allocate() and set_demand() modify the network in place and return None.
-    network = Network(config)
-    network.create()
-    network.allocate(simulation_steps=100)
-    network.set_demand(node_id=0, demand=[10] * 101)
-
-    with_virtual = [nid for nid, n in network.nodes.items() if n.virtual_incoming_link is not None]
-    print(f"links: {list(network.links)}")
-    print(f"nodes with virtual links: {with_virtual}")  # [0, 2]: the two dead ends

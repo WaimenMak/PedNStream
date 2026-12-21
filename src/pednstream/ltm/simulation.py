@@ -12,8 +12,10 @@ Typical use::
     simulation = Simulation.from_configs(load_config("sim_params.yaml"))
     simulation.run()
 
-The setup follows the reference implementation (92fa2a3 / v0.0.2-alpha) step by step:
-demand in node discovery order, then OD flows, then the path finder.
+The setup runs in a fixed order: the demand of every origin (in node discovery order),
+then the OD flows, then the path finder. The path finder and custom demand patterns draw
+from NumPy's global generator, so this order is part of what makes a seeded run
+reproducible.
 
 Randomness, with a ``seed`` in the configuration (without one, every run differs):
 
@@ -22,6 +24,23 @@ Randomness, with a ``seed`` in the configuration (without one, every run differs
 - everything else (path finder and link noise, custom demand patterns that use
   ``np.random``) uses NumPy's global generator, which the Simulation seeds before anything
   else. The order of those draws decides the results of a seeded run.
+
+Controllers. The configuration can mark two kinds of controllers (the simulation does
+not change their settings itself; user code, e.g. a control algorithm, changes them
+between steps):
+
+- a controller node, also called a "gater" (``controllers.nodes`` in the YAML file,
+  ``NodeConfig.is_controller``): gate control at the node, i.e. the front/back gate widths
+  of the links that meet there. ``Simulation.controller_gaters`` lists these nodes; the
+  outputs (``utils.output_handler``) save the gate widths of the links around them, and
+  ``viz.NetworkLayout.controller_nodes`` holds them for plots.
+- a controller link (``controllers.links``, ``LinkConfig.is_controller``): a
+  ``link.Separator``, whose corridor width is split with its reverse link through
+  ``Separator.separator_width``.
+
+The path finder adds detour paths at its ``controller_nodes``: the controller nodes plus
+both ends of every controller link (see ``Simulation._controllers``). So the path
+finder's ``controller_nodes`` are not the same list as ``controller_gaters``.
 """
 
 import logging
@@ -64,8 +83,9 @@ class Simulation:
         if getattr(simulation_config, "log_level", None) is not None:
             set_log_level(simulation_config.log_level)
         if simulation_config.seed is not None:
-            # Seed before any random draw. Some demand patterns reseed again before their
-            # own draws (as the reference does); others (e.g. constant) never do.
+            # Seed NumPy's global generator before any random draw. Built-in demand
+            # patterns use their own generators (see od_manager); the path finder, link
+            # noise and custom demand patterns draw from this one.
             np.random.seed(simulation_config.seed)
         self.time_step = 0  # last simulated time step
         self._observers: list[Callable] = []
@@ -120,7 +140,11 @@ class Simulation:
 
     @property
     def controller_gaters(self) -> list:
-        """Nodes configured as controllers (gate control), without the separator link ends."""
+        """Ids of the controller nodes ("gaters", gate control), see the module docstring.
+
+        The ends of controller links (separators) are not included, unlike the path
+        finder's ``controller_nodes`` (see _controllers).
+        """
         return [node.id for node in self.network.nodes.values() if node.is_controller]
 
     @property
@@ -155,8 +179,9 @@ class Simulation:
     def _assign_demand(self) -> None:
         """Generate the demand of every origin node.
 
-        Origins are processed in node discovery order, as the reference created them:
-        custom patterns that draw from NumPy's global generator depend on that order.
+        Origins are processed in node discovery order (Network.loading_order). Built-in
+        patterns do not depend on it, but custom patterns that draw from NumPy's global
+        generator do: a fixed order keeps seeded runs reproducible.
         """
         origins = set(self.origin_nodes)
         for node_id in self.network.loading_order:
@@ -169,7 +194,8 @@ class Simulation:
     def _controllers(self) -> tuple[set, list]:
         """Controller nodes and links, as the path finder expects them.
 
-        Controller nodes include both ends of every controller (separator) link.
+        The nodes are the controller nodes (``controller_gaters``) plus both ends of every
+        controller link (separator), since detours are added at all of them.
         """
         links = [link_id for link_id, link in self.network.links.items() if link.is_controller]
         nodes = {node.id for node in self.network.nodes.values() if node.is_controller}

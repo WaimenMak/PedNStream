@@ -7,6 +7,12 @@ Class structure:
         ├── Regular   bidirectional link, interacts with its reverse link
         └── Separator controllable link, the corridor width is split with its reverse link
 
+A Separator is a controller link (``controllers.links`` in the YAML file,
+``LinkConfig.is_controller``); its control variable is ``separator_width``. Every link
+has gates: ``front_gate_width`` limits the flow leaving it (sending flow) and
+``back_gate_width`` the flow entering it (receiving flow). Gate widths are the control
+variables of gate control at controller nodes. See simulation.py for both terms.
+
 The flow model (sending/receiving flows) lives in link_flow.py.
 """
 
@@ -36,12 +42,12 @@ class LinkConfig:
     free_flow_speed: float
     k_critical: float
     k_jam: float
-    is_controller: bool = False
+    is_controller: bool = False  # controller link: built as a Separator
     activity_probability: float = 0.0
     gamma: float = 2e-3 # Defaults to diffusion coefficient
     bi_factor: float = 1
     fd_type: str = "yperman"
-    speed_noise_std: int = 0
+    speed_noise_std: float = 0
     front_gate_width: float | None = None
     back_gate_width: float | None = None
 
@@ -53,11 +59,11 @@ class LinkConfig:
         if self.back_gate_width is None:
             self.back_gate_width = self.width
 
-        # Makes sure this values are never none after instance creation
+        # Still None only when width is None and that gate width was not given.
         if self.back_gate_width is None or self.front_gate_width is None:
             raise ValueError("Gate widths must be provided or default to link width. " \
             "Please provide valid values for front_gate_width and back_gate_width.")
-        
+
         if self.k_jam - self.k_critical <= 0:
             raise ValueError("k_jam must be greater than k_critical " \
             "to avoid division by zero")
@@ -163,7 +169,7 @@ class BaseLink(ABC):
         return None
 
     def update_cum_outflow(self, q_j: float, time_step: int) -> None:
-        """Update commulative outflow for given time step.
+        """Update cumulative outflow for given time step.
 
         Args:
             q_j (float): flow for outflow at time step
@@ -180,7 +186,7 @@ class BaseLink(ABC):
         return None
 
     def update_cum_inflow(self, q_i: float, time_step: int) -> None:
-        """Update commulative inflow for given time step.
+        """Update cumulative inflow for given time step.
 
         Args:
             q_i (float): flow for inflow at time step
@@ -264,11 +270,13 @@ class Link(BaseLink):
 
         Args:
             link (Link | None): the reverse link to set. If None, unsets the reverse link.
-        """
-        self._reverse_link = link
 
-        if link == self:
+        Raises:
+            ValueError: if link is this link.
+        """
+        if link is self:
             raise ValueError("A link cannot be its own reverse link.")
+        self._reverse_link = link
 
     @property
     def is_controller(self) -> bool:
@@ -465,12 +473,13 @@ class Separator(Link):
         self._separator_width = separator_width
         self._front_gate_width = separator_width
         self._back_gate_width = separator_width
-        self.is_controller = True  # A separator shall alway be a controller.
+        self.is_controller = True  # A separator is always a controller link.
 
     def allocate_state(self, simulation_steps: int) -> None:
         """Allocate (or reset) time-series state, including separator width history."""
         super().allocate_state(simulation_steps)
-        # FIXME: Is the link collecting simulations results? Then maybe should be move to a component responsible for the results collection.
+        # FIXME: links record results for outputs and plots (the *_data arrays). Consider
+        # moving that to a component responsible for collecting results.
         self.separator_width_data = self._separator_width * np.ones(simulation_steps + 1)
         return None
 
@@ -513,12 +522,10 @@ class Separator(Link):
         return 0
 
     def _record_gates(self, time_step: int) -> None:
-        self.separator_width_data[time_step] = (
-            self._separator_width
-        )  # for visualization of the separator width
-        self.back_gate_width_data[time_step] = (
-            self._separator_width
-        )  # for visualization of the back gate width
+        # Both gates follow the separator width (see the separator_width setter).
+        self.separator_width_data[time_step] = self._separator_width
+        self.back_gate_width_data[time_step] = self._separator_width
+        self.front_gate_width_data[time_step] = self._front_gate_width
 
 
 class Regular(Link):
@@ -563,6 +570,8 @@ class Regular(Link):
         """
         reverse_sending_flow = self.reverse_link.sending_flow[previous_step]
         if reverse_sending_flow < 0:
+            # TODO: A dedicated exception (e.g. a SimulationError in pednstream/exceptions.py)
+            # would be a better choice than Warning, which is meant for warnings.warn.
             raise Warning(
                 f"Negative reverse sending flow detected at time step {previous_step + 1} "
                 f"for link {self.link_id}: {reverse_sending_flow}"

@@ -266,6 +266,7 @@ def enumerate_shortest_simple_paths(graph, origin, dest, max_paths=None) -> list
         for path in nx.shortest_simple_paths(graph, origin, dest, weight="weight"):
             paths.append(path)
             if max_paths is not None and len(paths) >= max_paths:
+                # TODO: commented-out code, to be reviewed by an expert (keep or remove).
                 # print(f"Early stopping: Found {len(paths)} paths")
                 break
     except nx.NetworkXNoPath:
@@ -290,15 +291,17 @@ class PathFinder:
             links (dict): Dictionary of links {(start_node, end_node): Link}.
             params (PathFinderParams, optional): Route-choice parameters; None gives the
                 defaults.
-            controller_nodes (Iterable[int], optional): Controller node IDs, where detour
-                paths are added (see expand_controller_paths).
-            controller_links (list, optional): List of controller link IDs.
+            controller_nodes (Iterable[int], optional): Node IDs where detour paths are
+                added (see expand_controller_paths). The Simulation passes the controller
+                nodes plus both ends of every controller link (see ltm.simulation).
+            controller_links (list, optional): IDs of the controller links (separators).
             od_manager (ODManager, optional): OD flows, needed to update turning fractions
                 during the run (set_turning_fractions).
         
 
         Raises:
-            TypeError: If params is not a PathFinderParams (e.g. the former dict).
+            TypeError: If params is not a PathFinderParams (e.g. a dict: use
+                PathFinderParams.from_mapping).
         """
         if params is None:
             params = PathFinderParams()
@@ -322,17 +325,11 @@ class PathFinder:
         self._od_cache_step = -1  # Last timestep for which the OD flow cache was built
         self._od_manager_cache = {}  # {(origin, dest): flow}
 
-        # Route-choice parameters (see PathFinderParams for their meaning)
-        self.temp = params.temp  # like the temperature in the logit model
-        self.alpha = params.alpha  # distance weight
-        self.beta = params.beta  # congestion weight
-        self.omega = params.omega  # capacity weight
-        self.std_dev = params.std_dev  # standard deviation of the noise in the turn utilities
-        self.epsilon = np.random.normal(
-            0, self.std_dev
-        )  # random variable in the utility function follow the normal distribution
-        self.k_paths = params.k_paths
-        self.controller_k_paths = params.controller_k_paths
+        # Route-choice parameters are read from self.params (see PathFinderParams).
+        # TODO: to be reviewed by an expert: epsilon is drawn here but never used. Removing
+        # the draw would change the results of seeded runs (one draw fewer from NumPy's
+        # global generator), so it is kept for now.
+        self.epsilon = np.random.normal(0, params.std_dev)
 
         # Controller configuration
         self.controller_nodes = controller_nodes
@@ -340,11 +337,6 @@ class PathFinder:
         self.controllers_enabled = (
             True if controller_nodes or controller_links else False
         )
-
-        # Detour exploration settings
-        self.detour_exploration_mode = params.detour_exploration_mode  # 'penalize' or 'remove'
-        self.detour_penalty_factor = params.detour_penalty_factor  # Weight multiplier for penalized edges
-        self.max_detour_paths = params.max_detour_paths  # Maximum alternative paths to try per neighbor
 
     def _create_graph(self, links) -> nx.DiGraph:
         """Convert network to NetworkX graph.
@@ -385,9 +377,10 @@ class PathFinder:
             nodes (dict): Dictionary of Node instances {node_id: Node}
         """
         for origin, dest in od_pairs:
-            # paths = k_shortest_paths(self.graph, origin, dest, k=self.k_paths)
+            # TODO: commented-out code, to be reviewed by an expert (keep or remove).
+            # paths = k_shortest_paths(self.graph, origin, dest, k=self.params.k_paths)
             paths = enumerate_shortest_simple_paths(
-                self.graph, origin, dest, max_paths=self.k_paths
+                self.graph, origin, dest, max_paths=self.params.k_paths
             )
             if not paths:
                 logger.warning("No path found between %s and %s", origin, dest)
@@ -400,7 +393,7 @@ class PathFinder:
                 total_paths_added = 0
                 # A controller on no OD path has nothing to expand.
                 for od_pair in self.node_to_od_pairs.get(node, ()):
-                    remaining_budget = self.controller_k_paths - total_paths_added
+                    remaining_budget = self.params.controller_k_paths - total_paths_added
                     if remaining_budget <= 0:
                         break  # Reached limit for this controller node
                     num_paths_before = len(self.od_paths[od_pair])
@@ -410,7 +403,7 @@ class PathFinder:
                     total_paths_added += paths_added
                     logger.debug(
                         "Controller node %s: added %d detour path(s) for OD %s (total %d/%d)",
-                        node, paths_added, od_pair, total_paths_added, self.controller_k_paths,
+                        node, paths_added, od_pair, total_paths_added, self.params.controller_k_paths,
                     )
         # Calculate and store turn probabilities for all nodes in paths
         self.calculate_all_turn_probs(nodes=nodes)
@@ -496,7 +489,7 @@ class PathFinder:
             list: New paths added for this OD pair
         """
         if max_paths is None:
-            max_paths = self.controller_k_paths
+            max_paths = self.params.controller_k_paths
 
         current_node_id = current_node.id
         origin, dest = od_pair
@@ -563,7 +556,7 @@ class PathFinder:
                 if edge not in used_edges:
                     used_edges[edge] = dist_to_dest.get(edge[1], 0)
 
-        if self.detour_exploration_mode == "remove":
+        if self.params.detour_exploration_mode == "remove":
             detour_graph.remove_edges_from(
                 [edge for edge in used_edges if detour_graph.has_edge(*edge)]
             )
@@ -573,9 +566,9 @@ class PathFinder:
                 if not detour_graph.has_edge(u, v):
                     continue
                 if max_dist > 0:
-                    dynamic_penalty = 1.0 + (self.detour_penalty_factor - 1.0) * dist / max_dist
+                    dynamic_penalty = 1.0 + (self.params.detour_penalty_factor - 1.0) * dist / max_dist
                 else:
-                    dynamic_penalty = self.detour_penalty_factor
+                    dynamic_penalty = self.params.detour_penalty_factor
                 original_weight = detour_graph[u][v].get("weight", 1)
                 detour_graph[u][v]["weight"] = original_weight * dynamic_penalty
         return detour_graph
@@ -619,7 +612,7 @@ class PathFinder:
             # Several shortest paths from the neighbor to the destination, in case the
             # shortest one creates a loop. Empty when the neighbor cannot reach it.
             detour_paths = enumerate_shortest_simple_paths(
-                detour_graph, neighbor, dest, max_paths=self.max_detour_paths
+                detour_graph, neighbor, dest, max_paths=self.params.max_detour_paths
             )
             for detour_suffix in detour_paths:
                 # detour_suffix = [neighbor, ..., dest]: a node after the neighbor that
@@ -644,6 +637,7 @@ class PathFinder:
         Args:
             current_node: Node instance for which to calculate turn probabilities
         """
+        # TODO: commented-out code, to be reviewed by an expert (keep or remove).
         # node = self.graph.nodes[current_node]
         current_node_id = current_node.id
         state = self._turn_state(current_node)
@@ -670,6 +664,7 @@ class PathFinder:
                         down_node = path[node_idx + 1]
                         turn = (up_node, down_node)
 
+                    # TODO: commented-out code, to be reviewed by an expert (keep or remove).
                     # if not self._initialized:
                     remaining_dist = self.calculate_path_distance(
                         path, start_idx=node_idx
@@ -681,6 +676,7 @@ class PathFinder:
                         or remaining_dist < od_turn_distances[turn]
                     ):
                         od_turn_distances[turn] = remaining_dist
+                        # TODO: commented-out code, to be reviewed by an expert (keep or remove).
                         # turns_od_dict[turn] = turns_od_dict.get(turn, []) + [od_pair] #no need recalculate
                         # if ods_in_turns is e
                         if not self._initialized:
@@ -793,11 +789,11 @@ class PathFinder:
 
         density_cache = self._link_density_cache
         capacity_cache = self._link_capacity_cache
-        alpha = self.alpha
-        beta = self.beta
-        omega = self.omega
-        neg_temp = -self.temp
-        std_dev = self.std_dev
+        alpha = self.params.alpha
+        beta = self.params.beta
+        omega = self.params.omega
+        neg_temp = -self.params.temp
+        std_dev = self.params.std_dev
         od_probs = state.node_turn_probs[od_pair]
 
         for up_node, down_nodes in state.turns_distances[od_pair].items():

@@ -42,9 +42,9 @@ class TestLinkConfig:
         assert link_config.back_gate_width == link_config.width
 
     def test_value_error_on_gates_width(self):
-        """Test that ValueError is raised when gate widths are not provided and width is None"""
+        """Test that ValueError is raised when width is None"""
 
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="width must be given"):
             LinkConfig(
                 link_id=21,
                 start_node=1,

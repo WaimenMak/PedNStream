@@ -118,42 +118,6 @@ with ps.viz.LiveViewer(metric="density", every=5, max_fps=10) as viewer:
 `simulation.add_observer(f)` works for your own functions too: `f(simulation, time_step)` is
 called after every step. Observers may read the state but must not change it.
 
-### Custom demand patterns
-
-The demand of an origin follows one of the built-in patterns (`gaussian_peaks`,
-`single_peak`, `multi_peaks`, `sudden_demand`, `constant`), chosen in the `demand` section.
-A pattern can also be your own function, which returns the expected number of pedestrians
-entering at every step (`simulation_steps + 1` values):
-
-```python
-import numpy as np
-
-def evening_rush(origin_id, params):
-    steps = params["simulation_steps"] + 1
-    return np.linspace(0, 20, steps)   # rising from 0 to 20 pedestrians per step
-
-simulation = ps.Simulation.from_configs(configs, demand_patterns=[evening_rush])
-```
-
-and in `sim_params.yaml`, for every origin that should use it:
-
-```yaml
-demand:
-  origin_0:
-    pattern: evening_rush
-```
-
-`params` holds the parameters of the run, including the whole `demand` section, so the
-function can read its own settings from there.
-
-### More example scripts
-
-The `examples/` folder contains:
-
-- `delft_simulation.py`: the complete workflow on Delft: load, simulate, save, plot, animate,
-  and with `--live` watch the run.
-- `build_network_in_code.py`: a network built in Python, without a YAML file.
-- `load_configuration.py`: what `load_config` returns.
 
 ## Results
 

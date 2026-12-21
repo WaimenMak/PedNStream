@@ -681,6 +681,14 @@ def build_configs(params: ScenarioParams, positions=None) -> dict[str, NetworkCo
 
 def _parse_pair_key(key: str, label: str, example: str) -> tuple[int, int]:
     """Parse keys in the form 'i_j' and return integer tuple (i, j)."""
+    if not isinstance(key, str):
+        # YAML allows "_" as a digit separator, so an unquoted 0_7 is read as the
+        # number 7 (and 1_23 and 12_3 both as 123): the node pair cannot be recovered.
+        raise InvalidConfigError(
+            f"Invalid {label} key {key!r}: expected an '{example}' string, got "
+            f"{type(key).__name__}. YAML reads an unquoted key such as 0_7 as the "
+            f"number 7; quote it, e.g. '0_7'."
+        )
     try:
         parts = key.split("_")
         if len(parts) != 2:

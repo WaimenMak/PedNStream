@@ -16,6 +16,7 @@ from pednstream.utils.config import (
     build_configs,
     read_scenario,
     _validate_links,
+    load_config,
     validate_config,
 )
 
@@ -396,3 +397,56 @@ def test_yaml_link_length_wins_over_edge_distances(tmp_path):
         pickle.dump({(1, 2): 20.0}, f)
 
     assert read_scenario(tmp_path / "sim.yaml").link_overrides == {(1, 2): {"length": 120}}
+
+
+# Unquoted "i_j" keys: YAML allows "_" as a digit separator, so 0_1 is read as the
+# number 1. The loader must reject them with InvalidConfigError, not crash.
+_UNQUOTED_BASE = """
+network:
+  adjacency_matrix: [[0, 1, 0], [1, 0, 1], [0, 1, 0]]
+  origin_nodes: [0]
+  destination_nodes: [2]
+simulation:
+  simulation_steps: 10
+  unit_time: 10
+default_link:
+  length: 50
+  width: 1
+  free_flow_speed: 1.5
+  k_critical: 2
+  k_jam: 6
+demand:
+  origin_0:
+    peak_lambda: 5
+"""
+
+
+@pytest.mark.parametrize(
+    "section, label",
+    [
+        pytest.param("od_flows:\n  0_2: 1\n", "od_flows", id="od_flows"),
+        pytest.param("links:\n  0_1:\n    width: 2\n", "links", id="links"),
+        pytest.param("controllers:\n  links: [1_2]\n", "controllers.links", id="controllers-links"),
+    ],
+)
+def test_unquoted_pair_key_is_an_invalid_config(tmp_path, section, label):
+    path = tmp_path / "sim_params.yaml"
+    path.write_text(_UNQUOTED_BASE + section)
+
+    with pytest.raises(InvalidConfigError, match=rf"Invalid {label} key .* quote it"):
+        load_config(path)
+
+
+@pytest.mark.parametrize(
+    "section",
+    [
+        pytest.param("od_flows:\n  '0_2': 1\n", id="od_flows"),
+        pytest.param("links:\n  '0_1':\n    width: 2\n", id="links"),
+        pytest.param("controllers:\n  links: ['1_2']\n", id="controllers-links"),
+    ],
+)
+def test_quoted_pair_key_loads(tmp_path, section):
+    path = tmp_path / "sim_params.yaml"
+    path.write_text(_UNQUOTED_BASE + section)
+
+    load_config(path)

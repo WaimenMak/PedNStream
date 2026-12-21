@@ -1,110 +1,102 @@
+"""A long corridor with demand at both ends: a full run conserves pedestrians and stays physical.
+
+Six nodes in a row (0 - 1 - 2 - 3 - 4 - 5), 100 m streets, origins at both ends and no
+destination nodes, so there is no route choice: every node splits its flow equally over
+its outgoing links, and people leave the network at either end.
 """
-Test basic functionality of PedNStream
-"""
 
-# Add project root to Python path
-import os
-import sys
+import json
 
-project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, project_root)
-
-import matplotlib
-
-matplotlib.use("macosx")
 import numpy as np
-import matplotlib.pyplot as plt
 import pytest
+
+import pednstream as ps
+from pednstream.utils.config import DemandParams, ScenarioParams, build_configs
 from pednstream.utils.output_handler import OutputHandler
 
-# Now you can import using the project structure
-from pednstream.utils.visualizer import NetworkVisualizer
-from pednstream.ltm.network import Network
-from pathlib import Path
+STEPS = 600
+ORIGINS = (5, 0)
+K_JAM = 6
+DEFAULT_LINK = {
+    "length": 100,  # 50 m shows spillback
+    "width": 2,
+    "free_flow_speed": 1.1,
+    "k_critical": 2,
+    "k_jam": K_JAM,
+    "fd_type": "yperman",
+    "bi_factor": 1,
+}
 
 
-@pytest.fixture
-def adj():
-    adj = np.array(
-        [
-            [0, 1, 0, 0, 0, 0],
-            [1, 0, 1, 0, 0, 0],
-            [0, 1, 0, 1, 0, 0],
-            [0, 0, 1, 0, 1, 0],
-            [0, 0, 0, 1, 0, 1],
-            [0, 0, 0, 0, 1, 0],
-        ]
+@pytest.fixture(scope="module")
+def simulation():
+    adjacency = np.zeros((6, 6))
+    for i in range(5):
+        adjacency[i, i + 1] = adjacency[i + 1, i] = 1
+    params = ScenarioParams(
+        origin_nodes=ORIGINS,
+        destination_nodes=(),
+        simulation_steps=STEPS,
+        unit_time=10,
+        default_link=DEFAULT_LINK,
+        link_overrides={},
+        demand={
+            origin: DemandParams(peak_lambda=25, base_lambda=5) for origin in ORIGINS
+        },
+        controller_nodes=frozenset(),
+        controller_links=frozenset(),
+        seed=1,  # the demand is random: a seed makes the test reproducible
+        adjacency_matrix=adjacency,
     )
-    return adj
+    sim = ps.Simulation.from_configs(build_configs(params))
+    sim.run()
+    return sim
 
 
-@pytest.fixture
-def params():
-
-    return {
-        "unit_time": 10,
-        "simulation_steps": 600,
-        "default_link": {
-            "length": 100,  # make it to 50 to see spillback
-            "width": 2,
-            "free_flow_speed": 1.1,
-            "k_critical": 2,
-            "k_jam": 6,
-            "fd_type": "yperman",  # type of fundamental diagram
-            "bi_factor": 1,  # factor for bi-directional FD
-            "controller_type": "gate",  # type of controller
-        },
-        # 'controllers': {
-        #     'enabled': True,
-        #     'links': ["0-1","1-2","2-3","3-4","4-5"],
-        # },
-        "demand": {
-            "origin_0": {
-                "peak_lambda": 25,
-                "base_lambda": 5,
-            },
-            "origin_5": {
-                "peak_lambda": 25,
-                "base_lambda": 5,
-            },
-        },
-    }
+def _totals(simulation, step):
+    """People that entered, that left the network, and that are on a link at ``step``."""
+    nodes = simulation.network.nodes.values()
+    entered = sum(
+        n.virtual_incoming_link.cumulative_outflow[step] for n in nodes if n.virtual_incoming_link
+    )
+    left = sum(
+        n.virtual_outgoing_link.cumulative_inflow[step] for n in nodes if n.virtual_outgoing_link
+    )
+    on_links = sum(link.num_pedestrians[step] for link in simulation.network.links.values())
+    return entered, left, on_links
 
 
-@pytest.fixture
-def network_env(params, adj):
+def test_runs_every_step(simulation):
+    assert simulation.time_step == STEPS
+    assert simulation.path_finder is None  # no destinations: no route choice
 
-    return Network(adj, params, origin_nodes=[5, 0])
+
+def test_pedestrians_are_conserved(simulation):
+    for step in (STEPS // 4, STEPS // 2, STEPS - 1):
+        entered, left, on_links = _totals(simulation, step)
+        assert entered - left == pytest.approx(on_links, rel=1e-5, abs=1e-3)
+    entered, left, _ = _totals(simulation, STEPS - 1)
+    assert entered > 0 and left > 0  # people entered and walked out at the far end
 
 
-class TestLongCorridor:
-    def test_run_simulation(self, params, network_env):
-        """Test simulation case for long corridor"""
-        for t in range(1, params["simulation_steps"]):
-            network_env.network_loading(t)
+def test_both_origins_send_people(simulation):
+    for origin in ORIGINS:
+        node = simulation.network.nodes[origin]
+        assert node.virtual_incoming_link.cumulative_outflow[STEPS - 1] > 0
 
-        # Construct paths relative to the project root
-        project_root = Path(__file__).resolve().parent.parent
-        output_dir = project_root / "outputs"
 
-        sim_name = "long_corridor"
-        # Use the constructed paths
-        output_handler = OutputHandler(
-            base_dir=str(output_dir), simulation_dir=f"{sim_name}"
-        )
-        output_handler.save_network_state(network_env)
+def test_flows_and_densities_stay_physical(simulation):
+    for link_id, link in simulation.network.links.items():
+        assert link.inflow.min() >= 0, link_id
+        assert link.outflow.min() >= 0, link_id
+        assert link.num_pedestrians.min() >= 0, link_id
+        assert link.density.min() >= 0, link_id
+        assert link.density.max() <= K_JAM + 1e-6, link_id
 
-        # Create the visualization
-        visualizer = NetworkVisualizer(
-            simulation_dir=os.path.join(output_dir, f"{sim_name}")
-        )
-        anim = visualizer.animate_network(
-            start_time=0,
-            end_time=params["simulation_steps"],
-            interval=100,
-            edge_property="density",
-            tag=False,
-            vis_actions=True,
-        )
 
-        plt.show()
+def test_results_can_be_saved(simulation, tmp_path):
+    handler = OutputHandler(base_dir=tmp_path, simulation_dir="long_corridor")
+    handler.save_network_state(simulation)
+    params = json.loads((handler.simulation_dir / "network_params.json").read_text())
+    assert params["simulation_steps"] == STEPS
+    assert len(json.loads((handler.simulation_dir / "link_data.json").read_text())) == 10

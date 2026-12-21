@@ -55,10 +55,21 @@ def test_solve_type_keyword_still_works_and_warns(method):
     np.testing.assert_array_equal(q, expected)
 
 
-def test_solve_rejects_both_method_and_type():
+@pytest.mark.parametrize("method", ["classic", "optimal"])
+def test_solve_rejects_both_method_and_type(method):
+    # Also method="classic", the value the default stands for.
     _, node = _corridor_with_regular_middle_node()
     with pytest.raises(TypeError, match="both"):
-        solver.solve(node, S, R, method="optimal", type="classic")
+        solver.solve(node, S, R, method=method, type="classic")
+
+
+def test_solve_default_method_is_classic():
+    _, node = _corridor_with_regular_middle_node()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        np.testing.assert_array_equal(
+            solver.solve(node, S, R), solver.solve(node, S, R, method="classic")
+        )
 
 
 def test_solve_rejects_unknown_method():
@@ -87,10 +98,22 @@ def test_assign_flows_type_keyword_still_works_and_warns(method):
     assert record[0].filename == __file__  # the warning points at the caller
 
 
-def test_assign_flows_rejects_both_method_and_type():
+@pytest.mark.parametrize("method", ["classic", "optimal"])
+def test_assign_flows_rejects_both_method_and_type(method):
+    # Also method="classic", the value the default stands for.
     _, node = _corridor_with_regular_middle_node()
     with pytest.raises(TypeError, match="both"):
-        node.assign_flows(1, method="optimal", type="classic")
+        node.assign_flows(1, method=method, type="classic")
+
+
+def test_assign_flows_default_method_is_classic():
+    _, expected = _corridor_with_regular_middle_node()
+    expected.assign_flows(1, method="classic")
+    _, node = _corridor_with_regular_middle_node()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        node.assign_flows(1)
+    np.testing.assert_array_equal(node.q, expected.q)
 
 
 @pytest.mark.parametrize("method", ["classic", "optimal"])

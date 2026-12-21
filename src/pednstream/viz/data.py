@@ -272,17 +272,23 @@ class RunData:
 
     # Legacy JSON (OutputHandler.save_network_state) uses "u-v" link keys and str node keys.
     def _write_legacy_json(self, folder: Path) -> None:
+        # Streamed writer of OutputHandler: one link at a time, through a memory buffer.
+        # Imported here so that saving a .npz never loads it.
+        from pednstream.utils.output_handler import open_buffered, write_json_object
+
         layout = self.layout
-        link_data = {}
-        for k, (u, v) in enumerate(layout.links.tolist()):
-            entry = {metric: self.series[metric][:, k].tolist() for metric in LINK_METRICS}
-            entry["parameters"] = {"length": float(layout.length[k]), "width": float(layout.width[k])}
-            for metric in ("front_gate_width", "back_gate_width"):
-                entry[metric] = self.series[metric][:, k].tolist()
-            if layout.is_separator[k]:
-                entry["is_separator"] = True
-                entry["separator_width"] = self.series["separator_width"][:, k].tolist()
-            link_data[f"{u}-{v}"] = entry
+
+        def link_data():
+            for k, (u, v) in enumerate(layout.links.tolist()):
+                entry = {metric: self.series[metric][:, k].tolist() for metric in LINK_METRICS}
+                entry["parameters"] = {"length": float(layout.length[k]), "width": float(layout.width[k])}
+                for metric in ("front_gate_width", "back_gate_width"):
+                    entry[metric] = self.series[metric][:, k].tolist()
+                if layout.is_separator[k]:
+                    entry["is_separator"] = True
+                    entry["separator_width"] = self.series["separator_width"][:, k].tolist()
+                yield f"{u}-{v}", entry
+
         node_data = {}
         for n in layout.node_ids.tolist():
             node_data[str(n)] = {
@@ -303,9 +309,10 @@ class RunData:
             "controller_nodes": list(layout.controller_nodes),
             "od_paths": {f"{o}-{d}": paths for (o, d), paths in layout.od_paths.items()},
         }
-        for name, payload in (("link_data", link_data), ("node_data", node_data),
-                              ("network_params", network_params)):
-            (folder / f"{name}.json").write_text(json.dumps(payload))
+        for name, items in (("link_data", link_data()), ("node_data", node_data.items()),
+                            ("network_params", network_params.items())):
+            with open_buffered(folder / f"{name}.json") as fh:
+                write_json_object(fh, items)
 
     @classmethod
     def _load_legacy_json(cls, folder: Path, positions: Optional[dict]) -> "RunData":

@@ -21,6 +21,8 @@ documentation for details.
    :maxdepth: 2
    :caption: User's Documentation
 
+   ./user/simulation
+   ./user/visualization
    ./user/ltm
 
 .. toctree::
@@ -28,6 +30,8 @@ documentation for details.
    :caption: Developer's Documentation
 
    ./developer/scope
+   ./developer/architecture
+   ./developer/testing
 
 .. toctree::
    :maxdepth: 2

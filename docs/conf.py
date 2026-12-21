@@ -12,8 +12,8 @@ sys.path.insert(0, os.path.abspath('../src'))
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#project-information
 
 project = 'PedNStream'
-copyright = '2026, ""'
-author = '""'
+copyright = '2026, PedNStream Developers'
+author = 'PedNStream Developers'
 
 # -- General configuration ---------------------------------------------------
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#general-configuration

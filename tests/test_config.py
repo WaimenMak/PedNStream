@@ -7,12 +7,15 @@ import numpy as np
 import pytest
 
 from pednstream.exceptions import InvalidConfigError, RequiredConfigError
+from pednstream.ltm.network import Network
 from pednstream.utils.config import (
+    LINK_PARAMETERS,
     DemandParams,
     PathFinderParams,
     ScenarioParams,
     build_configs,
     read_scenario,
+    _validate_links,
     validate_config,
 )
 
@@ -93,7 +96,7 @@ def test_validate_config_accepts_valid_config():
     cfg["demand"] = {"origin_0": {"peak_lambda": 10}}
     cfg["links"] = {"1_2": {"length": 120}}
 
-    validate_config(cfg, adjacency_matrix=ADJ)
+    validate_config(cfg)
 
 
 def _set(path, value):
@@ -138,8 +141,26 @@ def _drop(path):
         pytest.param(_set(["demand"], {"node_0": {}}), InvalidConfigError, "Invalid demand key", id="demand-bad-prefix"),
         pytest.param(_set(["demand"], {"origin_x": {}}), InvalidConfigError, "Invalid demand key", id="demand-non-int"),
         pytest.param(_set(["demand"], {"origin_9": {}}), InvalidConfigError, "origin 9", id="demand-unknown-origin"),
-        pytest.param(_set(["links"], {"0_2": {}}), InvalidConfigError, "no edge exists", id="link-missing-edge"),
-        pytest.param(_set(["links"], {"0_99": {}}), InvalidConfigError, "out of bounds", id="link-out-of-bounds"),
+        pytest.param(
+            _set(["default_link", "k_jamm"], 6), InvalidConfigError,
+            r"default_link: unknown parameter\(s\) \['k_jamm'\]", id="default-link-unknown-key",
+        ),
+        pytest.param(
+            _set(["links"], {"1_2": {"lenght": 120}}), InvalidConfigError,
+            r"links.1_2: unknown parameter\(s\) \['lenght'\]", id="link-unknown-key",
+        ),
+        pytest.param(
+            _set(["simulation", "steps"], 10), InvalidConfigError,
+            r"simulation: unknown parameter\(s\) \['steps'\]", id="simulation-unknown-key",
+        ),
+        pytest.param(
+            _set(["demand"], {"origin_0": {"pattern": "constant", "lambda": 3}}), InvalidConfigError,
+            r"demand.origin_0: unknown parameter\(s\) \['lambda'\]", id="demand-unknown-key",
+        ),
+        pytest.param(
+            _set(["demand"], {"origin_0": {"peak_lamda": 3}}), InvalidConfigError,
+            r"demand.origin_0: unknown parameter\(s\)", id="demand-default-pattern-unknown-key",
+        ),
         pytest.param(
             _set(["simulation", "path_finder"], {"theta": 10}),
             InvalidConfigError, r"path_finder: unknown parameter\(s\) \['theta'\]", id="path-finder-unknown-key",
@@ -155,7 +176,44 @@ def test_validate_config_rejects_invalid_config(mutate, exc, match):
     mutate(cfg)
 
     with pytest.raises(exc, match=match):
-        validate_config(cfg, adjacency_matrix=ADJ)
+        validate_config(cfg)
+
+
+def test_validate_config_accepts_all_known_keys():
+    cfg = copy.deepcopy(BASE_CONFIG)
+    cfg["simulation"].update(
+        seed=1, log_level="INFO", assign_flows_type="classic", path_finder={"k_paths": 2},
+    )
+    cfg["default_link"] = {name: 0.5 for name in LINK_PARAMETERS} | {"k_jam": 6, "fd_type": "yperman"}
+    cfg["links"] = {"1_2": {"length": 120, "front_gate_width": 1.0}}
+    cfg["demand"] = {
+        "origin_0": {"pattern": "single_peak", "base_lambda": 1, "peak_lambda": 5, "peak_position": 0.3},
+    }
+
+    validate_config(cfg)
+
+
+def test_custom_demand_pattern_accepts_any_key():
+    """Custom patterns receive the whole demand section, so their keys are not checked."""
+    cfg = copy.deepcopy(BASE_CONFIG)
+    cfg["demand"] = {"origin_0": {"pattern": "my_pattern", "rate": 3, "anything": [1, 2]}}
+
+    validate_config(cfg)
+
+
+@pytest.mark.parametrize(
+    "links, match",
+    [
+        pytest.param({"0_2": {}}, "no edge exists", id="link-missing-edge"),
+        pytest.param({"0_99": {}}, "out of bounds", id="link-out-of-bounds"),
+    ],
+)
+def test_validate_links_rejects_links_not_in_network(links, match):
+    cfg = copy.deepcopy(BASE_CONFIG)
+    cfg["links"] = links
+
+    with pytest.raises(InvalidConfigError, match=match):
+        _validate_links(cfg, adjacency_matrix=ADJ)
 
 
 @pytest.mark.parametrize("adjacency_source", ["npy_file", "inline_yaml"])
@@ -263,8 +321,12 @@ def test_build_configs_creates_links_and_nodes():
     assert (links[(2, 1)].front_gate_width, links[(2, 1)].back_gate_width) == (2, 0.5)
     assert {lid for lid, link in links.items() if link.is_controller} == {(2, 3), (3, 2)}
 
-    # Degree-1 and plain degree-2 nodes are one-to-one; OD degree-2 nodes and hubs are regular
-    node_types = {node.id: node.type for node in network_config.nodes}
+    # Node types are left to the Network: degree-1 and plain degree-2 nodes are
+    # one-to-one; OD degree-2 nodes and hubs are regular
+    assert all(node.type is None for node in network_config.nodes)
+    network = Network(network_config)
+    network.create()
+    node_types = {node_id: node.type for node_id, node in network.nodes.items()}
     assert node_types == {
         0: "onetoone", 1: "regular", 2: "regular", 3: "onetoone", 4: "onetoone",
     }

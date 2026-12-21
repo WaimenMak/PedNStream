@@ -14,12 +14,15 @@ if TYPE_CHECKING:  # imported for type hints only, avoids an import cycle with p
 
 
 class OutputHandler:
-    def __init__(self, base_dir=None, simulation_dir=None):
-        """
-        Initialize output handler
-        :param base_dir: Base directory for outputs. If None, defaults to 'outputs' 
-                         folder at the same level as the calling file.
-        :param simulation_dir: Subdirectory name for this simulation
+    """Handler for saving simulation outputs to files."""
+
+    def __init__(self, base_dir=None, simulation_dir=None) -> None:
+        """Initializes the OutputHandler with a base directory and simulation subdirectory.
+
+        Args:
+        base_dir (str or Path, optional): Base directory for outputs. If None, defaults to 'outputs' folder at the same level as the calling file.
+
+        simulation_dir (str or Path, optional): Subdirectory name for this simulation. If None, a timestamped directory will be created.
         """
         if base_dir is None:
             # Get the caller's file location and create outputs folder there
@@ -39,9 +42,10 @@ class OutputHandler:
         # Create output directories if they don't exist
         self.simulation_dir.mkdir(parents=True, exist_ok=True)
         
-    def save_network_state(self, simulation: Simulation):
-        """
-        Save complete network state including link and node data
+    def save_network_state(self, simulation: Simulation) -> None:
+        """Saves complete network state including link and node data.
+
+        Args:
         simulation: Simulation object (its network holds the state, the run holds the parameters)
         """
         network = simulation.network
@@ -123,9 +127,10 @@ class OutputHandler:
         self._save_json(node_data, 'node_data.json')
         self._save_json(network_params, 'network_params.json')
         
-    def save_time_series(self, simulation: Simulation):
-        """
-        Save time series data in CSV format for easy analysis
+    def save_time_series(self, simulation: Simulation) -> None:
+        """Saves time series data in CSV format for easy analysis.
+
+        Args:
         simulation: Simulation object
         """
         network = simulation.network
@@ -149,18 +154,26 @@ class OutputHandler:
         df = pd.DataFrame(link_series)
         df.to_csv(self.simulation_dir / 'time_series.csv', index=False)
     
-    def _save_json(self, data, filename):
-        """Helper method to save JSON data"""
+    def _save_json(self, data, filename) -> None:
+        """Helper method to save JSON data.
+        
+        Args:
+        data: Data to be saved (dict)
+        filename: Name of the JSON file
+        """
         filepath = self.simulation_dir / filename
         with open(filepath, 'w') as f:
             json.dump(data, f, indent=2)
     
     @staticmethod
-    def load_simulation(simulation_dir: str):
-        """
-        Load saved simulation data
-        :param simulation_dir: Directory containing simulation data
-        :return: Dictionary containing simulation data
+    def load_simulation(simulation_dir: str) -> dict:
+        """Load saved simulation data.
+        
+        Args:
+        simulation_dir (str): Directory containing simulation data
+
+        Returns:
+        dict: Dictionary containing simulation data
         """
         data = {}
         simulation_path = Path(simulation_dir)

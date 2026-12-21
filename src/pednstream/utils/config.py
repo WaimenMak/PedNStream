@@ -578,8 +578,6 @@ def _build_link_configs(
 
 def _build_node_configs(
     adjacency_matrix: np.ndarray,
-    origin_nodes: list,
-    destination_nodes: list,
     controller_nodes: set = set(),
 ) -> list:
     """Build a list of NodeConfig objects from the adjacency matrix.
@@ -590,8 +588,6 @@ def _build_node_configs(
 
     Args:
         adjacency_matrix: NxN numpy array of 0s and 1s.
-        origin_nodes: List of origin node IDs. Not used (see above).
-        destination_nodes: List of destination node IDs. Not used (see above).
         controller_nodes: Optional set of controller node IDs (gate control).
 
     Returns:
@@ -644,9 +640,7 @@ def build_configs(params: ScenarioParams, positions=None) -> dict[str, NetworkCo
     controller_nodes = params.controller_nodes
     nodes_configs = _build_node_configs(
         adjacency_matrix=adjacency_matrix,
-        origin_nodes=params.origin_nodes,
-        destination_nodes=params.destination_nodes,
-        controller_nodes= controller_nodes
+        controller_nodes=controller_nodes,
     )
 
     # OD flows are already keyed by (origin, destination) tuples

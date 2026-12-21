@@ -20,7 +20,7 @@ from __future__ import annotations  # annotations name classes defined later in 
 
 import numpy as np
 from pednstream.ltm import link_flow
-from pednstream.utils.functions import BiDirectionalFd, cal_link_flow_kv
+from pednstream.ltm.fundamental_diagram import BiDirectionalFd, cal_link_flow_kv
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 

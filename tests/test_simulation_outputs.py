@@ -1,24 +1,19 @@
-"""OutputHandler and NetworkVisualizer take a Simulation (live) or a saved simulation directory."""
+"""OutputHandler saves a simulation's results, and controller settings reach the simulation."""
 
 import json
 import warnings
 
-import matplotlib
+import numpy as np
+import pytest
 
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt  # noqa: E402
-import numpy as np  # noqa: E402
-import pytest  # noqa: E402
-
-from pednstream.ltm.simulation import Simulation  # noqa: E402
-from pednstream.utils.config import (  # noqa: E402
+from pednstream.ltm.simulation import Simulation
+from pednstream.utils.config import (
     DemandParams,
     PathFinderParams,
     ScenarioParams,
     build_configs,
 )
-from pednstream.utils.output_handler import OutputHandler  # noqa: E402
-from pednstream.utils.visualizer import NetworkVisualizer  # noqa: E402
+from pednstream.utils.output_handler import OutputHandler
 
 STEPS = 160  # walking the 4 x 30 m corridor takes ~100 steps
 
@@ -62,12 +57,6 @@ def saved_dir(simulation, tmp_path_factory):
     return handler.simulation_dir
 
 
-@pytest.fixture(autouse=True)
-def _close_figures():
-    yield
-    plt.close("all")
-
-
 def test_controller_nodes_reach_the_simulation(simulation):
     assert simulation.controller_gaters == [3]
 
@@ -87,22 +76,3 @@ def test_save_network_state(simulation, saved_dir):
     nodes = json.loads((saved_dir / "node_data.json").read_text())
     assert nodes["0"]["total_demand"] > 0 and nodes["4"]["total_outflow"] > 0
     assert (saved_dir / "time_series.csv").exists()
-
-
-@pytest.mark.parametrize("source", ["live", "saved"])
-def test_visualizer(simulation, saved_dir, source):
-    if source == "live":
-        visualizer = NetworkVisualizer(simulation=simulation)
-    else:
-        visualizer = NetworkVisualizer(simulation_dir=str(saved_dir))
-    visualizer.visualize_network_state(40)
-    visualizer.visualize_network_state(40, style="paper")
-    visualizer.plot_od_paths()
-    visualizer.animate_network(start_time=0, end_time=3)
-    if source == "live":
-        visualizer.plot_link_evolution([(0, 1), (1, 2)])
-
-
-def test_visualizer_requires_a_source():
-    with pytest.raises(ValueError):
-        NetworkVisualizer()

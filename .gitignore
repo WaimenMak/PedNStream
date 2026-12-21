@@ -43,3 +43,5 @@ src/outputs/
 src/pednstream/ltm/link_bi.py
 src/pednstream/ltm/link_org.py
 /experiments/
+# Sphinx autosummary pages, generated on every docs build
+docs/api/generated/

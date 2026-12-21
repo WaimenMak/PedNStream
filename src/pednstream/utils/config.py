@@ -408,10 +408,10 @@ def validate_config(
                 f"Missing required section in configuration: {section}"
             )
 
-        for field in fields:
-            if field not in config[section]:
+        for name in fields:
+            if name not in config[section]:
                 raise RequiredConfigError(
-                    f"Missing required field in configuration: {field} in section {section}"
+                    f"Missing required field in configuration: {name} in section {section}"
                 )
     _validate_od_flows(config)
     _validate_od_flows_csv(config)

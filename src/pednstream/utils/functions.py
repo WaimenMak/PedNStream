@@ -76,12 +76,6 @@ def cal_travel_speed(density, v_f, k_critical, k_jam):
     """Calculate the travel speed of a link based on density"""
     if density <= k_critical:
         return v_f
-    elif k_critical < density:
-        # TODO: Is this necessary?
-        noise = 0
-        # if np.random.rand() < 0.5:
-        #     noise = np.random.normal(0, 0.1)
-        # return max(0, v_f * (1 - density / k_jam) + noise)
     return max(0, -v_f * (density - k_jam) / (k_jam - k_critical))
 
 

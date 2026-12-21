@@ -7,6 +7,7 @@ from the normalized scenario parameters.
 
 import csv
 import json
+import os
 import pickle
 import yaml
 import numpy as np
@@ -195,7 +196,7 @@ def _read_node_positions(path: Path) -> dict:
     return {int(node): tuple(position) for node, position in raw.items()}
 
 
-def read_scenario(path) -> ScenarioParams:
+def read_scenario(path: str | os.PathLike) -> ScenarioParams:
     """Read and validate a scenario configuration from a YAML file.
 
     Optional data files in the same folder are picked up automatically:
@@ -205,10 +206,10 @@ def read_scenario(path) -> ScenarioParams:
     - node_positions.json: node positions for plots, {"node_id": [x, y]}.
 
     Args:
-        path: Path to the YAML configuration file.
+        path: Path to the YAML configuration file (str or path-like, e.g. pathlib.Path).
 
     Returns:
-        ScenarioSpec: A dataclass containing the normalized scenario parameters.
+        ScenarioParams: A dataclass containing the normalized scenario parameters.
     """
     with open(path, "r") as f:
         config = yaml.safe_load(f)
@@ -244,7 +245,7 @@ def read_scenario(path) -> ScenarioParams:
         if NODE_POSITIONS_FILENAME in data_files else None
     )
 
-    # Initialize ScenarioSpec dataclass
+    # Initialize ScenarioParams dataclass
     scenario_params = ScenarioParams(
         origin_nodes=tuple(config["network"]["origin_nodes"]),
         destination_nodes=tuple(config["network"].get("destination_nodes", [])),
@@ -615,7 +616,7 @@ def _build_node_configs(
 
 
 def build_configs(params: ScenarioParams, positions=None) -> dict[str, NetworkConfig | SimulationConfig]:
-    """Build NetworkConfig and SimulationConfig dataclasses from the ScenarioSpec and adjacency matrix.
+    """Build NetworkConfig and SimulationConfig dataclasses from the ScenarioParams (incl. its adjacency matrix).
 
     Args:
         params: ScenarioParams dataclass containing the normalized scenario parameters.
@@ -688,11 +689,11 @@ def _parse_pair_key(key: str, label: str, example: str) -> tuple[int, int]:
         ) from exc
 
 
-def load_config(path: str) -> dict:
+def load_config(path: str | os.PathLike) -> dict:
     """Load a YAML configuration file and build configuration dataclasses.
     
     Args:
-        path: Path to the YAML configuration file.
+        path: Path to the YAML configuration file (str or path-like, e.g. pathlib.Path).
 
     Returns:
         dict: A dictionary containing 'network' and 'simulation' keys with their respective dataclasses.

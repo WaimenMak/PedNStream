@@ -28,10 +28,10 @@ from typing import TYPE_CHECKING
 from .data import NetworkLayout, RunData
 from .live import LiveViewer
 
-if TYPE_CHECKING:
-    from .plots import animate_network, plot_link_series, plot_network, plot_od_paths, plot_totals
-    from .render import DIRECTION_MODES, METRICS, NetworkArtist
-    from .web_map import save_web_map
+if TYPE_CHECKING:  # re-exported lazily (see __all__ and __getattr__)
+    from .plots import animate_network, plot_link_series, plot_network, plot_od_paths, plot_totals  # noqa: F401
+    from .render import DIRECTION_MODES, METRICS, NetworkArtist  # noqa: F401
+    from .web_map import save_web_map  # noqa: F401
 
 _LAZY_ATTRIBUTES = {
     "plot_network": "pednstream.viz.plots",

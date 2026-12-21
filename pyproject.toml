@@ -12,7 +12,6 @@ dependencies = [
   "networkx>=2.6.0",
   "pyyaml>=6.0",
   "pandas>=2.0.0",
-  "tqdm>=4.60",
 ]
 
 requires-python = ">=3.11"
@@ -27,8 +26,13 @@ license = "MIT"
 license-files = ["LICEN[CS]E.*"]
 keywords = ["pedestrian traffic", "simulation"]
 classifiers = [
-  "Development Status :: 1 - Planning",
+  "Development Status :: 3 - Alpha",
   "Programming Language :: Python",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
 ]
 
 [project.optional-dependencies]
@@ -40,15 +44,15 @@ dev = [
   "sphinx",
   "myst-parser",
   "sphinx-rtd-theme",
-  "pettingzoo>=1.24.0",
+  "pytest-datadir >=1.8.0",
+  "pytest-mock>=3.15.0",
+   "pettingzoo>=1.24.0",
   "gymnasium>=0.29.0",
   "torch>=2.0.0",
   "stable-baselines3>=2.0.0",
   "tensorboard>=2.14.0",
   "ray[rllib]>=2.9.0",
   "torch-geometric>=2.3.0",
-  "pytest-datadir >=1.8.0",
-  "pytest-mock>=3.15.0",
 ]
 video = [
   "selenium>=4.0.0",
@@ -80,8 +84,6 @@ packages = ["src/pednstream"]
 [tool.ruff]
 # The target Python version is taken from requires-python (3.11).
 line-length = 88
-# Deprecated (replaced by pednstream.viz) and kept unchanged until it is removed.
-extend-exclude = ["src/pednstream/utils/visualizer.py"]
 
 [tool.ruff.lint]
 # Pyflakes and pycodestyle errors (ruff's default set), plus docstrings (pydocstyle).

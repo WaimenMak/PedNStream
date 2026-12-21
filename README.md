@@ -270,7 +270,8 @@ with ps.viz.LiveViewer(metric="density", every=5, max_fps=10) as viewer:
 ```
 
 An interactive web map needs folium: `pip install "pednstream[map]"`, then
-`ps.viz.save_web_map(data, "map.html")`. `NetworkVisualizer` is deprecated in favour of `pednstream.viz`.
+`ps.viz.save_web_map(data, "map.html")`. The old `NetworkVisualizer` was removed in 0.1.0: use
+`pednstream.viz` instead.
 
 ![Network Animation Example](./docs/_static/network_animation.gif)
 ## Demo on Delft Center
@@ -280,17 +281,31 @@ An interactive web map needs folium: `pip install "pednstream[map]"`, then
 
 ```
 project_root/
-├── src/
-│   ├── LTM/              # Core simulation components
-│   │   ├── link.py       # Link dynamics
-│   │   ├── node.py       # Node behavior
-│   │   ├── network.py    # Network management
-│   │   └── path_finder.py # Route choice
-│   └── utils/            # Utility functions
-│       ├── visualizer.py # Visualization tools
-│       └── env_loader.py # Environment setup
-├── examples/             # Example scenarios
-└── data/                 # Network configurations
+├── src/pednstream/            # The library: `import pednstream as ps`
+│   ├── __init__.py            # Public API (Simulation, load_config, viz, ...)
+│   ├── __version__.py         # Package version
+│   ├── exceptions.py          # PedNStreamError and the configuration errors
+│   ├── log.py                 # Logging switch (configure_logging)
+│   ├── ltm/                   # The Link Transmission Model
+│   │   ├── simulation.py      # Simulation: builds the network and runs the time steps
+│   │   ├── network.py         # Network of nodes and links, network loading
+│   │   ├── link.py            # Links (and separators): state and dynamics
+│   │   ├── link_flow.py       # Sending and receiving flows of a link
+│   │   ├── node.py            # Nodes: types, virtual links, flow assignment
+│   │   ├── solver.py          # Node model: flows across a node in one step
+│   │   ├── fundamental_diagram.py  # Speed-density relations and travel times
+│   │   ├── path_finder.py     # Route choice and turning fractions
+│   │   └── od_manager.py      # OD flows and demand patterns
+│   ├── utils/
+│   │   ├── config.py          # Load and validate YAML scenario configurations
+│   │   ├── output_handler.py  # Save results to JSON/CSV files
+│   │   └── functions.py       # Deprecated: moved to ltm/fundamental_diagram.py
+│   └── viz/                   # Optional plots, animations, live view and web map
+├── examples/                  # Example scripts
+├── scripts/                   # Developer tools (dashboards, golden-data generators)
+├── tests/                     # Test suite (pytest) and its data
+├── data/                      # Scenario configurations and networks
+└── docs/                      # Documentation sources
 ```
 
 ## Contributing

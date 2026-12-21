@@ -5,13 +5,13 @@ abstract: PedNStream is a light-weight/Python-native pedestrian traffic simulati
 authors:
   - name: Weiming Mai
     orcid: ""
-version: 1.0.0-alpha
-date-released: 2026-02-12
+version: 0.1.0a1
+date-released: 2026-12-21
 identifiers:
   - description: This is the collection of archived snapshots of all versions of PedNStream
     type: doi
     value: ""
-  - description: This is the archived snapshot of version x.xx.x of PedNStream
+  - description: This is the archived snapshot of version 0.1.0a1 of PedNStream
     type: doi
     value: ""
 license: MIT License

@@ -11,7 +11,7 @@ Everything needed to run a simulation is available from this package::
     data.save("outputs/my_run/run.npz")
     ps.viz.plot_network(data, metric="density", save="outputs/my_run/density.png")
 
-Visualisation (``ps.viz``) is optional: a simulation never needs it.
+Visualization (``ps.viz``) is optional: a simulation never needs it.
 
 Advanced building blocks (Network, Link, Node, PathFinder, ...) live in ``pednstream.ltm``
 and the configuration helpers in ``pednstream.utils.config``.

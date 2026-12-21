@@ -1,9 +1,9 @@
-"""Custom Exceptions for PednStream Error Handling"""
+"""Exceptions raised by PedNStream for invalid or missing configuration."""
 
 
 class RequiredConfigError(Exception):
-    """Configuration is required in a simulation"""
+    """A required configuration value is missing."""
 
 
 class InvalidConfigError(Exception):
-    """Configuration value is invalid (e.g., OD pair references non-existent node)"""
+    """A configuration value is invalid (e.g. an OD pair references a non-existent node)."""

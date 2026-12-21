@@ -124,7 +124,7 @@ def _time(simulation_steps: int) -> np.ndarray:
 
 
 def _bump(time: np.ndarray, center: float, width: float, height: float) -> np.ndarray:
-    """Gaussian peak of the given height, centred at ``center`` with standard deviation ``width``."""
+    """Gaussian peak of the given height, centered at ``center`` with standard deviation ``width``."""
     return height * np.exp(-((time - center) ** 2) / (2 * width**2))
 
 

@@ -1,7 +1,7 @@
 """Drawing the network: the one rendering path shared by plots, animations and the live view.
 
 ``NetworkArtist`` creates its matplotlib artists once (a ``LineCollection`` for the streets,
-a scatter for the nodes) and ``update`` only changes colours (and widths, for gates), so
+a scatter for the nodes) and ``update`` only changes colors (and widths, for gates), so
 animations and live views stay fast on large networks.
 """
 
@@ -20,7 +20,7 @@ from pednstream.viz.data import NetworkLayout
 
 @dataclass(frozen=True)
 class MetricInfo:
-    """How a metric is labelled and coloured by default."""
+    """How a metric is labeled and colored by default."""
 
     label: str
     unit: str
@@ -30,11 +30,11 @@ class MetricInfo:
 
     @property
     def title(self) -> str:
-        """Label with unit, for colour bars and axes."""
+        """Label with unit, for color bars and axes."""
         return f"{self.label} ({self.unit})" if self.unit else self.label
 
 
-# Default label, unit, colour range and colour map per metric (ranges from the former dashboard).
+# Default label, unit, color range and color map per metric (ranges from the former dashboard).
 METRICS = {
     "density": MetricInfo("Density", "ped/m²", 0.0, 8.0),
     "link_flow": MetricInfo("Flow", "ped/m/s", 0.0, 3.0),
@@ -129,22 +129,22 @@ def style_axes(ax, positions: dict, geographic: Optional[bool] = None, padding: 
 
 
 class NetworkArtist:
-    """Network drawn once into ``ax``; ``update`` recolours it for a new time step.
+    """Network drawn once into ``ax``; ``update`` recolors it for a new time step.
 
     Args:
         layout: network description.
         ax: matplotlib axes to draw into.
-        metric: metric whose values are drawn (sets the default colour map and range).
+        metric: metric whose values are drawn (sets the default color map and range).
         direction: how the two directions of a street are combined, one of DIRECTION_MODES.
-        cmap: colour map name; default per metric.
-        vmin, vmax: colour range; default per metric.
+        cmap: color map name; default per metric.
+        vmin, vmax: color range; default per metric.
         nodes: "od" (origins and destinations), "all", or "none".
         labels: write node ids ("od" nodes or all nodes, following ``nodes``).
         show_gates: draw street width in proportion to the open width (gates, separators)
             and mark gate-controlled nodes.
         linewidth: line width of a fully open street.
         geographic: positions are longitude/latitude; None detects it.
-        colorbar, legend: add a colour bar and a node legend.
+        colorbar, legend: add a color bar and a node legend.
     """
 
     def __init__(
@@ -234,7 +234,7 @@ class NetworkArtist:
         return combine_directions(link_values, self.forward, self.reverse, self.direction)
 
     def update(self, link_values: np.ndarray, open_fraction: Optional[np.ndarray] = None) -> None:
-        """Recolour the streets from per-link values (and resize them from per-link open fractions)."""
+        """Recolor the streets from per-link values (and resize them from per-link open fractions)."""
         self.lines.set_array(self.street_values(link_values))
         if self.show_gates and open_fraction is not None:
             # The narrower direction: on a separator the two directions share the width.

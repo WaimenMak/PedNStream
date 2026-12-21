@@ -107,15 +107,15 @@ def plot_network(
         time_step: step to draw; default the last simulated step.
         metric: "density", "link_flow", "speed", "num_pedestrians", "inflow", "outflow", ...
         direction: combine a street's two directions: "forward", "reverse", "max", "mean", "sum".
-        cmap: matplotlib colour map name; default per metric.
-        vmin: lower end of the colour range: a number, "auto" (data), or None (metric default).
-        vmax: upper end of the colour range: a number, "auto" (data), or None (metric default).
+        cmap: matplotlib color map name; default per metric.
+        vmin: lower end of the color range: a number, "auto" (data), or None (metric default).
+        vmax: upper end of the color range: a number, "auto" (data), or None (metric default).
         nodes: mark "od" nodes, "all" nodes, or "none".
         labels: write node ids.
         show_gates: draw streets thinner where gates or separators narrow them.
         linewidth: line width of a fully open street.
         title: figure title; default metric and time.
-        colorbar: add a colour bar.
+        colorbar: add a color bar.
         legend: add a legend of the node markers.
         figsize: figure size in inches.
         ax: draw into existing axes instead of a new figure.
@@ -161,13 +161,13 @@ def plot_od_paths(
     save: Optional[PathLike] = None,
     dpi: int = 150,
 ):
-    """The routes found for each OD pair, one colour per pair, over the street network.
+    """The routes found for each OD pair, one color per pair, over the street network.
 
     Args:
         data: simulation results.
         od_pairs: pairs (origin, destination) to draw; default all.
         max_paths: draw at most this many paths per pair.
-        cmap: colour map for the pairs.
+        cmap: color map for the pairs.
         linewidth: line width of the paths.
         alpha: opacity of the paths.
         legend: list the pairs; default only when there are at most 20.
@@ -320,15 +320,15 @@ def animate_network(
         every: draw every n-th time step (1 = every step).
         fps: frames per second, for the window and the saved file.
         direction: combine a street's two directions, as in ``plot_network``.
-        cmap: matplotlib colour map name; default per metric.
-        vmin: lower end of the colour range: a number, "auto" (data), or None (metric default).
-        vmax: upper end of the colour range: a number, "auto" (data), or None (metric default).
+        cmap: matplotlib color map name; default per metric.
+        vmin: lower end of the color range: a number, "auto" (data), or None (metric default).
+        vmax: upper end of the color range: a number, "auto" (data), or None (metric default).
         nodes: mark "od" nodes, "all" nodes, or "none".
         labels: write node ids.
         show_gates: draw streets thinner where gates or separators narrow them.
         linewidth: line width of a fully open street.
         title: fixed title; default metric and time of each frame.
-        colorbar: add a colour bar.
+        colorbar: add a color bar.
         legend: add a legend of the node markers.
         figsize: figure size in inches.
         show: play the animation in a window (needs a display).

@@ -1,5 +1,5 @@
-# -*- coding: utf-8 -*-
-# @Time    : 16/01/2025 14:43
-# @Author  : mmai
-# @FileName: __init__.py
-# @Software: PyCharm
+"""Utilities around the model: loading configurations and saving simulation outputs.
+
+``config`` reads and validates scenario configurations, and ``output_handler`` saves
+simulation results to disk.
+"""

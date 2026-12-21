@@ -35,7 +35,7 @@ def save_web_map(
     linewidth: float = 4.0,
     tiles: str = "cartodbpositron",
 ) -> Path:
-    """Write an HTML map: streets coloured by a metric, with a tooltip per street.
+    """Write an HTML map: streets colored by a metric, with a tooltip per street.
 
     Args:
         data: simulation results; node positions must be (longitude, latitude).
@@ -43,9 +43,9 @@ def save_web_map(
         time_step: step to draw; default the last simulated step.
         metric: metric to draw, as in ``plot_network``.
         direction: combine a street's two directions, as in ``plot_network``.
-        cmap: matplotlib colour map name; default per metric.
-        vmin: lower end of the colour range; default per metric.
-        vmax: upper end of the colour range; default per metric.
+        cmap: matplotlib color map name; default per metric.
+        vmin: lower end of the color range; default per metric.
+        vmax: upper end of the color range; default per metric.
         linewidth: line width in pixels.
         tiles: folium map tiles.
 

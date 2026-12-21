@@ -1,6 +1,6 @@
 """Plots, animations and a live view of simulation results.
 
-Visualisation is optional and decoupled from the simulation: a run never needs this package.
+Visualization is optional and decoupled from the simulation: a run never needs this package.
 Results are copied into ``RunData`` after (or during) a run, saved, and drawn from there::
 
     import pednstream as ps

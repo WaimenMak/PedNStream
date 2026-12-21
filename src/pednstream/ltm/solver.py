@@ -1,26 +1,103 @@
+"""Node model: how many pedestrians cross a node in one time step.
+
+At each time step, every incoming link of a node offers a sending flow ``s`` (the
+pedestrians that could leave it) and every outgoing link offers a receiving flow ``r``
+(the pedestrians it could take in). The node model splits the sending flows over the
+outgoing links with the node's turning fractions (no U-turns) and limits them by the
+receiving flows. The result is the flow vector
+``q = [outflow of each incoming link, inflow of each outgoing link]``, of length
+``source_num + dest_num``, which Node.update_links writes to the links.
+
+Turning fractions are a flat array of length ``edge_num``: for each incoming link, in
+order, the fractions towards every outgoing link except its own reverse link.
+
+The solver depends on the node type (see node.node_type):
+
+- "onetoone": two incoming and two outgoing links, so each incoming link has a single
+  onward link and its flow is the minimum of its sending flow and that link's
+  receiving flow.
+- "regular": any other node, solved with one of two methods:
+
+  - "classic" (the default): each turning movement gets the smaller of its demand
+    (turning fraction times sending flow) and its share of the receiving flow of its
+    outgoing link, shared in proportion to the demand towards that link.
+  - "optimal": a linear program that maximizes the total flow, with a penalty
+    (weight ``node.w``) for deviating from the turning fractions. If it fails, the
+    node keeps its previous flows.
+
+  Both methods round the flows down to whole pedestrians.
+"""
+
+import warnings
 from typing import Optional
 
 import numpy as np
 from scipy.optimize import linprog
 
 
-def solve(node, s: np.ndarray, r: np.ndarray, type: str = "classic") -> Optional[np.ndarray]:
+def _method_from_deprecated_type(
+    method: str, type_: Optional[str], function_name: str
+) -> str:
+    """Return the solver method, accepting the deprecated ``type`` keyword.
+
+    Args:
+        method: The value of the ``method`` argument.
+        type_: The value of the deprecated ``type`` argument, or None if not given.
+        function_name: Name of the public function, used in the messages.
+
+    Returns:
+        ``type_`` if it was given, otherwise ``method``.
+
+    Raises:
+        TypeError: If both ``type`` and a ``method`` other than the default are given.
+    """
+    if type_ is None:
+        return method
+    if method != "classic":
+        raise TypeError(
+            f"{function_name}() got both 'method' and the deprecated 'type'; "
+            "pass only method=."
+        )
+    # stacklevel=3 points the warning at the caller of the public function.
+    warnings.warn(
+        f"The 'type' argument of {function_name}() is deprecated; use method= instead.",
+        DeprecationWarning,
+        stacklevel=3,
+    )
+    return type_
+
+
+def solve(
+    node,
+    s: np.ndarray,
+    r: np.ndarray,
+    method: str = "classic",
+    *,
+    type: Optional[str] = None,  # deprecated name of method, kept for old callers
+) -> Optional[np.ndarray]:
     """Compute the flow vector q for the given node.
 
     Args:
         node: The Node instance (must have .type and relevant attributes).
         s: Sending flow array of shape (source_num,).
         r: Receiving flow array of shape (dest_num,).
-        type: Solver variant — "classic" or "optimal" (only used for regular nodes).
+        method: Solver variant for regular nodes, "classic" or "optimal" (ignored for
+            "onetoone" nodes).
+        type: Deprecated name of ``method``; passing it emits a DeprecationWarning.
 
     Returns:
         q: Flow vector of shape (source_num + dest_num,), or None when the "optimal"
         solver fails: the node then keeps its previous flows (see Node.assign_flows).
+
+    Raises:
+        TypeError: If both ``method`` and the deprecated ``type`` are given.
+        ValueError: If the node type or the method is unknown.
     """
+    method = _method_from_deprecated_type(method, type, "solve")
     if node.type == "onetoone":
         return _solve_onetoone(node, s, r)
     elif node.type == "regular":
-        return _solve_regular(node, s, r, type=type)
+        return _solve_regular(node, s, r, method=method)
     else:
         raise ValueError(f"Unknown node type: {node.type}")
 
@@ -48,7 +125,7 @@ def _solve_onetoone(node, s: np.ndarray, r: np.ndarray) -> np.ndarray:
 # ------------------------------------------------------------------
 
 def _solve_regular(
-    node, s: np.ndarray, r: np.ndarray, type: str = "classic"
+    node, s: np.ndarray, r: np.ndarray, method: str = "classic"
 ) -> Optional[np.ndarray]:
     """Flows of a regular node with the "classic" or "optimal" solver.
 
@@ -56,17 +133,17 @@ def _solve_regular(
         The flow vector q, or None when the "optimal" solver fails (keep the previous
         flows, see Node.assign_flows).
     """
-    if type == "optimal":
+    if method == "optimal":
         return _solve_regular_optimal(node, s, r)
-    elif type == "classic":
+    elif method == "classic":
         return _solve_regular_classic(node, s, r)
     else:
-        raise ValueError(f"Invalid type: {type}")
+        raise ValueError(f"Invalid method: {method}")
 
 def _solve_regular_optimal(node, s: np.ndarray, r: np.ndarray) -> Optional[np.ndarray]:
     """Flows of a regular node from a linear program.
 
-    It maximises the total flow, with a penalty (weight node.w) for deviating from the
+    It maximizes the total flow, with a penalty (weight node.w) for deviating from the
     turning fractions.
 
     Returns:
@@ -135,7 +212,18 @@ def _build_matrix_A_eq(
     return A_eq
 
 def _solve_regular_classic(node, s: np.ndarray, r: np.ndarray) -> np.ndarray:
-    # use the update method originally from LTM paper
+    """Flows of a regular node with the "classic" method.
+
+    Each turning movement from incoming link i to outgoing link j gets the smaller of
+    its demand, p[i, j] * s[i], and its share of the receiving flow r[j]. r[j] is
+    shared among the incoming links in proportion to their demand towards j. Unlike a
+    FIFO node model, a full outgoing link does not hold back the movements of the same
+    incoming link towards other outgoing links.
+
+    Returns:
+        The flow vector q, rounded down to whole pedestrians.
+    """
+    # Adapted from the node update of the original LTM paper.
     s_tiled = np.tile(s, (node.source_num, 1))
     p = node.turning_fractions.reshape(node.dest_num, node.source_num - 1)
     # Add zero diagonal elements to make it a square matrix (m x m)
@@ -144,19 +232,25 @@ def _solve_regular_classic(node, s: np.ndarray, r: np.ndarray) -> np.ndarray:
     p_square[node.mask] = p.flatten()
     p = p_square
 
-    weighted_s_frac = p * s_tiled.T  # 2
-    row_sums = np.sum(weighted_s_frac, axis=0, keepdims=True)  # 2
-    weighted_s = weighted_s_frac / np.where(row_sums != 0, row_sums, 1e-5)  # 2
-    weighted_sr = r * weighted_s  # 2
+    # demand[i, j] = p[i, j] * s[i]: pedestrians from incoming link i towards outgoing
+    # link j. Sum over the incoming links for the total demand towards each j.
+    weighted_s_frac = p * s_tiled.T
+    row_sums = np.sum(weighted_s_frac, axis=0, keepdims=True)
+    # Share of incoming link i in the demand towards j (1e-5 avoids dividing by zero
+    # when nobody heads to j), then the part of r[j] that i gets.
+    weighted_s = weighted_s_frac / np.where(row_sums != 0, row_sums, 1e-5)
+    weighted_sr = r * weighted_s
 
     flows_list = []
     for i in range(node.edge_num):
         source_idx = i // (node.dest_num - 1)
         destination_idx = i % (node.dest_num - 1)
+        # Each movement is limited on its own: no minimum over the other outgoing links
+        # of the same incoming link (that would be the FIFO rule).
         g_ij = min(
             node.turning_fractions[i] * s[source_idx],
             weighted_sr[source_idx][node.mask[source_idx, :]][destination_idx],
-        )  # do not use min # 2
+        )
         flows_list.append(g_ij)
     flows = node.A_ub[:, : node.edge_num] @ np.floor(np.array(flows_list))
     return np.maximum(0, flows)

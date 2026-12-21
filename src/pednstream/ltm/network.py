@@ -6,9 +6,13 @@ OD flows and route choice belong to a simulation run (see simulation.Simulation)
 
 from dataclasses import dataclass, field, replace
 from typing import List, Optional, Dict, Protocol
+
+import numpy as np
 from numpy import ndarray
+
 from pednstream.ltm.node import Node, NodeConfig, node_type
 from pednstream.ltm.link import LinkConfig, Link, RegularCreator, SeparatorCreator
+
 
 class RouteChoice(Protocol):
     """What Network.network_loading needs from route choice (implemented by PathFinder).
@@ -75,7 +79,6 @@ class Network:
         from its links (see node.node_type). Origin/destination nodes and dead ends get a
         pair of virtual links. No simulation state is allocated here, see allocate().
         """
-        import numpy as np
         nodes = {}
         od_nodes = set(self.config.origin_nodes) | set(self.config.destination_nodes)
 
@@ -86,9 +89,9 @@ class Network:
             outgoing_links = np.sum(adjacency_matrix[node_id, :])
             is_od = node_id in od_nodes
 
-            # A dead end is a node with a single neighbour. Count distinct neighbours,
+            # A dead end is a node with a single neighbor. Count distinct neighbors,
             # not links: "1 in, 1 out" is a dead end only when both links go to the
-            # same neighbour (0 ⇄ 1), not in a pass-through like 0 → 1 → 2.
+            # same neighbor (0 ⇄ 1), not in a pass-through like 0 → 1 → 2.
             # Dead ends need virtual links: U-turns are not allowed by the node model,
             # so without them pedestrians reaching a dead end could never leave it
             # (the node would have zero turning movements).
@@ -134,7 +137,6 @@ class Network:
             ValueError: if the adjacency matrix is not symmetric. Every link needs a
                 reverse link, since the node model reads the reverse link's sending flow.
         """
-        import numpy as np
         adjacency_matrix = np.asarray(self.config.adjacency_matrix)
         if not np.array_equal(adjacency_matrix, adjacency_matrix.T):
             raise ValueError(
@@ -160,7 +162,7 @@ class Network:
         """Order in which network_loading processes the nodes.
 
         Nodes are visited while scanning the upper triangle of the adjacency matrix:
-        node i, then each not yet seen neighbour j > i. Nodes draw random numbers from
+        node i, then each not yet seen neighbor j > i. Nodes draw random numbers from
         NumPy's global generator when assigning flows, so this order decides the results
         of a seeded run; changing it changes those results.
         """
@@ -195,7 +197,6 @@ class Network:
         Args:
             simulation_steps (int): number of simulation steps of the run.
         """
-        import numpy as np
         if not self.nodes:
             raise RuntimeError("Network is empty; call Network.create() before allocate().")
 
@@ -219,7 +220,6 @@ class Network:
                 ones may give either). It is stored zero-padded to simulation_steps + 1,
                 like the link arrays.
         """
-        import numpy as np
         steps = self.simulation_steps  # raises if not allocated
         node = self.nodes[node_id]
         if node.virtual_incoming_link is None:
@@ -261,7 +261,6 @@ class Network:
                 with its current turning fractions.
             assign_flows_type (str): solver for regular nodes, "classic" or "optimal".
         """
-        import numpy as np
         steps = self.simulation_steps  # raises if not allocated
         if not 1 <= time_step <= steps:
             raise ValueError(f"time_step must be between 1 and {steps}, got {time_step}.")
@@ -281,7 +280,7 @@ class Network:
                 else:  # regular node
                     if node.A_ub is None:
                         node.get_matrix_A()
-                    node.assign_flows(time_step, type=assign_flows_type)
+                    node.assign_flows(time_step, method=assign_flows_type)
 
         self.update_link_states(time_step)
         return None

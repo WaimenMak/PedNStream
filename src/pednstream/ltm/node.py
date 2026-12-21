@@ -21,7 +21,7 @@ def node_type(incoming_links: int, outgoing_links: int, is_od: bool) -> str:
     links are added: each incoming link has a single onward link, so flows are assigned
     directly. Any other node is "regular" and uses the node model with turning fractions.
 
-    - 2 in and 2 out (a node between two neighbours): "onetoone", unless it is an
+    - 2 in and 2 out (a node between two neighbors): "onetoone", unless it is an
       origin/destination, whose virtual links add a third pair: then "regular".
     - 1 in and 1 out (a dead end, which gets virtual links): "onetoone".
     - otherwise: "regular".
@@ -206,8 +206,14 @@ class Node:
         self.A_ub = np.delete(self.A_ub, start_idx, axis=1)
 
     def update_links(self, time_step):
-        """Update the upstream link's downstream cumulative outflow
-        q -->> [S1, S2, R1, R2, R3], already sum up the flows from/to the same link
+        """Write the node flows of a time step to the cumulative flows of its links.
+
+        The flow vector q is ordered [S1, S2, ..., R1, R2, ...]: first the outflow of
+        each incoming link, then the inflow of each outgoing link, each already summed
+        over all turning movements from or to that link.
+
+        Args:
+            time_step (int): current time step.
         """
         assert self.q is not None
         # whether length of q is number of edges
@@ -238,7 +244,7 @@ class Node:
                     # Normalize by sum - preserves relative probabilities
                     fract[i] = fract[i] / row_sum
                     logger.debug(
-                        "Turning fractions at node %s towards downstream %s sum to %s: normalised",
+                        "Turning fractions at node %s towards downstream %s sum to %s: normalized",
                         self.id, i, row_sum,
                     )
                 else:
@@ -248,7 +254,13 @@ class Node:
         self.turning_fractions = fract.flatten()
         return self.turning_fractions
 
-    def assign_flows(self, time_step: int, type="classic"):
+    def assign_flows(
+        self,
+        time_step: int,
+        method: str = "classic",
+        *,
+        type: Optional[str] = None,  # deprecated name of method, kept for old callers
+    ):
         """Assign flows through the node for a time step (time_step starts from 1).
 
         Sending flows of the incoming links are computed first, then receiving flows
@@ -258,8 +270,15 @@ class Node:
 
         Args:
             time_step (int): current time step.
-            type (str): solver variant for regular nodes, "classic" or "optimal".
+            method (str): solver variant for regular nodes, "classic" or "optimal"
+                (see solver.solve).
+            type (str | None): deprecated name of ``method``; passing it emits a
+                DeprecationWarning.
+
+        Raises:
+            TypeError: If both ``method`` and the deprecated ``type`` are given.
         """
+        method = solver._method_from_deprecated_type(method, type, "Node.assign_flows")
         s = np.zeros(self.source_num)
         r = np.zeros(self.dest_num)
 
@@ -282,7 +301,7 @@ class Node:
                 f"Negative flows detected at time step {time_step}: s={s}, r={r}"
             )
 
-        q = solver.solve(self, s, r, type=type)
+        q = solver.solve(self, s, r, method=method)
         if q is not None:  # the optimal solver keeps the previous flows if it fails
             self.q = q
         self.update_links(time_step)

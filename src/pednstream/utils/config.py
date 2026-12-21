@@ -1,7 +1,7 @@
 """Configuration interface.
 
-It enables users to load configuration parameters from a YAML file and validate them. 
-It also provides functionality to build NetworkConfig and SimulationConfig dataclasses 
+It enables users to load configuration parameters from a YAML file and validate them.
+It also provides functionality to build NetworkConfig and SimulationConfig dataclasses
 from the normalized scenario parameters.
 """
 
@@ -15,7 +15,9 @@ from pathlib import Path
 from typing import Dict, Any, Iterable, Optional, Mapping
 from pednstream.exceptions import RequiredConfigError, InvalidConfigError
 from pednstream.log import level_number
+from pednstream.ltm.link import LinkConfig
 from pednstream.ltm.network import NetworkConfig
+from pednstream.ltm.node import NodeConfig
 from pednstream.ltm.od_manager import BUILT_IN_PATTERNS, DEFAULT_PATTERN, DemandConfig
 from pednstream.ltm.path_finder import PathFinderParams  # defined with the PathFinder
 from dataclasses import dataclass, field, fields
@@ -29,16 +31,23 @@ NODE_POSITIONS_FILENAME = "node_positions.json"  # {"node_id": [x, y]}, used for
 
 # Link parameters of the default_link section and of each links.<i_j> entry. Any other
 # key is an error (see validate_config). Required ones must be in default_link; optional
-# ones default to these values (None: the gate width defaults to the link width).
+# ones default to the LinkConfig defaults (None: the gate width defaults to the link
+# width). The other LinkConfig fields (link_id, start_node, end_node, unit_time,
+# is_controller) are set by the loader, not by the user.
 REQUIRED_LINK_PARAMETERS = ("length", "width", "free_flow_speed", "k_critical", "k_jam")
+_OPTIONAL_LINK_PARAMETER_NAMES = (
+    "gamma",
+    "bi_factor",
+    "fd_type",
+    "speed_noise_std",
+    "activity_probability",
+    "front_gate_width",
+    "back_gate_width",
+)
+# The defaults are defined once, in LinkConfig.
+_LINK_CONFIG_DEFAULTS = {f.name: f.default for f in fields(LinkConfig)}
 OPTIONAL_LINK_PARAMETERS = {
-    "gamma": 2e-3,
-    "bi_factor": 1,
-    "fd_type": "yperman",
-    "speed_noise_std": 0,
-    "activity_probability": 0.0,
-    "front_gate_width": None,
-    "back_gate_width": None,
+    name: _LINK_CONFIG_DEFAULTS[name] for name in _OPTIONAL_LINK_PARAMETER_NAMES
 }
 LINK_PARAMETERS = REQUIRED_LINK_PARAMETERS + tuple(OPTIONAL_LINK_PARAMETERS)
 
@@ -47,17 +56,19 @@ SIMULATION_KEYS = (
     "simulation_steps", "unit_time", "seed", "log_level", "assign_flows_type", "path_finder",
 )
 
+
 @dataclass
 class SimulationConfig:
     """Configuration for simulation runtime and parameters."""
     simulation_steps: int
     unit_time: float
     assign_flows_type: str
-    seed: Optional[int] 
+    seed: Optional[int]
     path_finder: PathFinderParams
     demand_params: dict  # Original YAML demand section for generating runtime demand
     od_flows: dict       # OD flows mapping (origin, destination) -> flow
     log_level: Optional[str] = None  # level of every PedNStream logger; None: leave it as is
+
 
 class DemandParams:
     """Demand settings of one origin: its ``demand.origin_<id>`` section, as attributes.
@@ -70,6 +81,7 @@ class DemandParams:
         """Store every setting as an attribute of the same name."""
         for k, v in kwargs.items():
             setattr(self, k, v)
+
 
 @dataclass(frozen=True)
 class ScenarioParams:
@@ -100,9 +112,9 @@ class ScenarioParams:
     links: Optional[Mapping[tuple[int, int], Mapping[str, Any]]] = None
     positions: Optional[Mapping[int, tuple[float, float]]] = None
 
-    def od_flows_from_file(self, path:Path) -> None:
+    def od_flows_from_file(self, path: Path) -> None:
         """Load OD flows from a long-format CSV with columns: origin, destination, weight.
-        
+
         Args:
             path (Path): Path to the CSV file containing OD flows.
         """
@@ -110,10 +122,11 @@ class ScenarioParams:
             self,
             "od_flows",
             _load_od_flows_from_csv(
-            path,
-            origin_nodes=self.origin_nodes,
-            destination_nodes=self.destination_nodes,
-        ))
+                path,
+                origin_nodes=self.origin_nodes,
+                destination_nodes=self.destination_nodes,
+            ),
+        )
         return None
 
 
@@ -153,11 +166,11 @@ def _load_od_flows_from_csv(
     return od_flows
 
 
-def fetch_data_files(path: str) -> Dict[str, Path]:
+def _fetch_data_files(path: str) -> Dict[str, Path]:
     """Fetches data files from a directory.
-    
+
     Args:
-        path: Path to the simulation data directory containing files like adj_matrix.npy, 
+        path: Path to the simulation data directory containing files like adj_matrix.npy,
         node_positions.json, od_flows.csv, etc.
 
     Returns:
@@ -166,10 +179,10 @@ def fetch_data_files(path: str) -> Dict[str, Path]:
     data_dir = Path(path)
     if not data_dir.is_dir():
         raise FileNotFoundError(f"Simulation data directory not found: {data_dir}")
-    
+
     # filter only files
     data_files = {f.name: f for f in data_dir.iterdir() if f.is_file()}
-    
+
     return data_files
 
 
@@ -234,17 +247,17 @@ def read_scenario(path: str | os.PathLike) -> ScenarioParams:
     validate_config(config)
 
     # retrieve adjacency matrix from either YAML or .npy file
-    data_files=fetch_data_files(str(Path(path).parent))
+    data_files = _fetch_data_files(str(Path(path).parent))
     if config["network"].get("adjacency_matrix") and ADJ_MATRIX_FILENAME in data_files:
         raise InvalidConfigError(
-            F"Both 'adjacency_matrix' in YAML and {ADJ_MATRIX_FILENAME} file found; pick one."
+            f"Both 'adjacency_matrix' in YAML and {ADJ_MATRIX_FILENAME} file found; pick one."
         )
-    elif config["network"].get("adjacency_matrix"): 
-        adjacency_matrix=np.array(config["network"]["adjacency_matrix"])
+    elif config["network"].get("adjacency_matrix"):
+        adjacency_matrix = np.array(config["network"]["adjacency_matrix"])
     elif ADJ_MATRIX_FILENAME in data_files:
-            adjacency_matrix=np.load(data_files[ADJ_MATRIX_FILENAME].as_posix())
+        adjacency_matrix = np.load(data_files[ADJ_MATRIX_FILENAME].as_posix())
     else:
-            adjacency_matrix=None
+        adjacency_matrix = None
 
     # Link overrides can only be checked once the adjacency matrix is known
     _validate_links(config, adjacency_matrix=adjacency_matrix)
@@ -295,7 +308,7 @@ def read_scenario(path: str | os.PathLike) -> ScenarioParams:
     # Load OD flows from CSV if specified, relative to the YAML file
     if "od_flows_csv" in config:
         scenario_params.od_flows_from_file(Path(path).parent / config["od_flows_csv"])
-    
+
     return scenario_params
 
 
@@ -488,7 +501,8 @@ def _validate_path_finder(config: Dict[str, Any]) -> None:
         raise InvalidConfigError(f"simulation.path_finder: {exc}") from exc
 
 
-# BUILDS:
+# Building the NetworkConfig and SimulationConfig from the ScenarioParams
+
 
 def _build_link_configs(
     adjacency_matrix: np.ndarray,
@@ -513,8 +527,6 @@ def _build_link_configs(
     Returns:
         List of LinkConfig dataclass instances.
     """
-    from pednstream.ltm.link import LinkConfig
-
     link_configs = []
     num_nodes = adjacency_matrix.shape[0]
 
@@ -593,8 +605,6 @@ def _build_node_configs(
     Returns:
         List of NodeConfig dataclass instances.
     """
-    from pednstream.ltm.node import NodeConfig
-
     if controller_nodes is None:
         controller_nodes = set()
 
@@ -627,7 +637,7 @@ def build_configs(params: ScenarioParams, positions=None) -> dict[str, NetworkCo
     adjacency_matrix = params.adjacency_matrix
 
     # Build LinkConfig list
-    controller_links = params.controller_links 
+    controller_links = params.controller_links
     links_configs = _build_link_configs(
         adjacency_matrix=adjacency_matrix,
         default_link=params.default_link,
@@ -684,7 +694,7 @@ def _parse_pair_key(key: str, label: str, example: str) -> tuple[int, int]:
 
 def load_config(path: str | os.PathLike) -> dict:
     """Load a YAML configuration file and build configuration dataclasses.
-    
+
     Args:
         path: Path to the YAML configuration file (str or path-like, e.g. pathlib.Path).
 

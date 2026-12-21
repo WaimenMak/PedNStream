@@ -11,24 +11,29 @@ jobs:
         runs-on: ubuntu-latest
     
         steps:
-            - uses: actions/checkout@v4
+            - uses: actions/checkout@v7
               with:
                 token: ${{ secrets.GITHUB_TOKEN }}
         
             - name: Set up Python
-              uses: actions/setup-python@v5
+              uses: actions/setup-python@v7
               with:
                 python-version: "3.13"
             
             - name: Install dependencies
+              # requests: tests/test_network_dashboard_metrics.py loads
+              # scripts/adv_network_dashboard.py, which imports it.
               run: |
-                pip install coverage[toml] pytest genbadge[coverage]
-                pip install -e . 
+                pip install -e .
+                pip install pytest requests "coverage[toml]" "genbadge[coverage]"
 
             - name: Run tests with coverage
               run: |
-                mkdir -p coverage
-                genbadge coverage -i coverage.xml -o coverage.svg    
+                coverage run -m pytest
+                coverage report
+                coverage xml -o coverage.xml
+                mkdir -p badges
+                genbadge coverage -i coverage.xml -o badges/coverage.svg
             
             - name: Commit badge
               run: |

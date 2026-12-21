@@ -12,7 +12,7 @@ The development of PedNStream aims to provide a comprehensive tool for simulatin
 - Design traffic scenarios with the assistance of a dedicated AI agent.
 - Automatic generation of simulation configurations with the help of large language models using principle of agentic AI.
 
-..info:: Future Work
+## Future Work
 
    The development of PedNStream is an ongoing process, and we are continuously working on adding new features and improving the existing ones. We welcome contributions from the community to help us make PedNStream a powerful tool for simulating and analyzing pedestrian traffic dynamics.
 

@@ -77,6 +77,26 @@ path = "src/pednstream/__version__.py"
 [tool.hatch.build.targets.wheel]
 packages = ["src/pednstream"]
 
+[tool.ruff]
+# The target Python version is taken from requires-python (3.11).
+line-length = 88
+# Deprecated (replaced by pednstream.viz) and kept unchanged until it is removed.
+extend-exclude = ["src/pednstream/utils/visualizer.py"]
+
+[tool.ruff.lint]
+# Pyflakes and pycodestyle errors (ruff's default set), plus docstrings (pydocstyle).
+select = ["E4", "E7", "E9", "F", "D"]
+
+[tool.ruff.lint.per-file-ignores]
+# Docstring rules apply to the package only, not to tests, examples or scripts.
+"!src/**" = ["D"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.format]
+docstring-code-format = true
+
 [tool.pytest.ini_options]
 pythonpath = "src"
 addopts = ["--import-mode=importlib"]

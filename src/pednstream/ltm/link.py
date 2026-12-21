@@ -52,17 +52,15 @@ class LinkConfig:
     back_gate_width: float | None = None
 
     def __post_init__(self) -> None:
-        """Applies conditional defaults."""
+        """Checks the values and defaults both gate widths to the link width."""
+        if self.width is None:
+            raise ValueError(f"Link {self.link_id}: width must be given.")
+
         if self.front_gate_width is None:
-            self.front_gate_width = self.width    
+            self.front_gate_width = self.width
 
         if self.back_gate_width is None:
             self.back_gate_width = self.width
-
-        # Still None only when width is None and that gate width was not given.
-        if self.back_gate_width is None or self.front_gate_width is None:
-            raise ValueError("Gate widths must be provided or default to link width. " \
-            "Please provide valid values for front_gate_width and back_gate_width.")
 
         if self.k_jam - self.k_critical <= 0:
             raise ValueError("k_jam must be greater than k_critical " \

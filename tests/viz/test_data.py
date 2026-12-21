@@ -113,6 +113,21 @@ def test_saving_needs_no_plotting_library(tmp_path, scenario_yaml):
     assert (tmp_path / "run.npz").exists()
 
 
+def test_json_export_needs_no_pandas(tmp_path, scenario_yaml):
+    """The legacy JSON export streams through OutputHandler's writer without loading pandas."""
+    yaml_path = scenario_yaml(30)
+    code = (
+        "import sys, warnings; warnings.simplefilter('ignore'); import pednstream as ps\n"
+        f"s = ps.Simulation.from_configs(ps.load_config({str(yaml_path)!r})); s.run()\n"
+        f"ps.viz.RunData.from_simulation(s).save({str(tmp_path / 'run.npz')!r}, json_export=True)\n"
+        "print([m for m in ('matplotlib', 'pandas') if m in sys.modules])"
+    )
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                            env=headless_env(), check=True)
+    assert result.stdout.strip().splitlines()[-1] == "[]"
+    assert (tmp_path / "link_data.json").exists()
+
+
 def headless_env():
     import os
 

@@ -52,7 +52,7 @@ class NetworkLayout:
     is_separator: np.ndarray  # (n_links,) bool
     origin_nodes: tuple = ()
     destination_nodes: tuple = ()
-    controller_nodes: tuple = ()
+    controller_nodes: tuple = ()  # gate controllers (Simulation.controller_gaters), see ltm.simulation
     od_paths: dict = field(default_factory=dict)  # {(origin, destination): [[node, ...], ...]}
     unit_time: float = 1.0
 

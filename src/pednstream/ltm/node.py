@@ -195,10 +195,8 @@ class Node:
         # whether length of q is number of edges
         assert len(self.q) == self.source_num + self.dest_num
 
-        for l, link in enumerate(self.incoming_links):
-            inflow = self.q[
-                l
-            ]  # here inflow is from the perspective of the node, which is the outflow of the link
+        for i, link in enumerate(self.incoming_links):
+            inflow = self.q[i]  # inflow into the node is the outflow of the link
             link.update_cum_outflow(inflow, time_step)
 
         for m, link in enumerate(self.outgoing_links):

@@ -10,6 +10,8 @@ Class structure:
 The flow model (sending/receiving flows) lives in link_flow.py.
 """
 
+from __future__ import annotations  # annotations name classes defined later in the module
+
 import numpy as np
 from pednstream.ltm import link_flow
 from pednstream.utils.functions import BiDirectionalFd, cal_link_flow_kv

@@ -17,6 +17,7 @@ __all__ = [
     'Network',
     'Node',
     'Link',
+    'LinkConfig',
     'Separator',
     'NodeConfig',
     'ODManager',

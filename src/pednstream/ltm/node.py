@@ -257,7 +257,7 @@ class Node:
     def assign_flows(
         self,
         time_step: int,
-        method: str = "classic",
+        method: Optional[str] = None,
         *,
         type: Optional[str] = None,  # deprecated name of method, kept for old callers
     ):
@@ -270,8 +270,8 @@ class Node:
 
         Args:
             time_step (int): current time step.
-            method (str): solver variant for regular nodes, "classic" or "optimal"
-                (see solver.solve).
+            method (str | None): solver variant for regular nodes, "classic" or
+                "optimal" (see solver.solve). None (the default) means "classic".
             type (str | None): deprecated name of ``method``; passing it emits a
                 DeprecationWarning.
 

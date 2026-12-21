@@ -34,26 +34,32 @@ from typing import Optional
 import numpy as np
 from scipy.optimize import linprog
 
+_DEFAULT_METHOD = "classic"  # used when neither method= nor the deprecated type= is given
+
 
 def _method_from_deprecated_type(
-    method: str, type_: Optional[str], function_name: str
+    method: Optional[str], type_: Optional[str], function_name: str
 ) -> str:
     """Return the solver method, accepting the deprecated ``type`` keyword.
 
+    ``method`` defaults to None rather than "classic" so that an explicit
+    ``method="classic"`` can be told apart from the default and rejected together with
+    ``type``.
+
     Args:
-        method: The value of the ``method`` argument.
+        method: The value of the ``method`` argument, or None if not given.
         type_: The value of the deprecated ``type`` argument, or None if not given.
         function_name: Name of the public function, used in the messages.
 
     Returns:
-        ``type_`` if it was given, otherwise ``method``.
+        ``type_`` if it was given, otherwise ``method``, or "classic" if neither was given.
 
     Raises:
-        TypeError: If both ``type`` and a ``method`` other than the default are given.
+        TypeError: If both ``method`` and ``type`` are given.
     """
     if type_ is None:
-        return method
-    if method != "classic":
+        return _DEFAULT_METHOD if method is None else method
+    if method is not None:
         raise TypeError(
             f"{function_name}() got both 'method' and the deprecated 'type'; "
             "pass only method=."
@@ -71,7 +77,7 @@ def solve(
     node,
     s: np.ndarray,
     r: np.ndarray,
-    method: str = "classic",
+    method: Optional[str] = None,
     *,
     type: Optional[str] = None,  # deprecated name of method, kept for old callers
 ) -> Optional[np.ndarray]:
@@ -82,7 +88,7 @@ def solve(
         s: Sending flow array of shape (source_num,).
         r: Receiving flow array of shape (dest_num,).
         method: Solver variant for regular nodes, "classic" or "optimal" (ignored for
-            "onetoone" nodes).
+            "onetoone" nodes). None (the default) means "classic".
         type: Deprecated name of ``method``; passing it emits a DeprecationWarning.
 
     Returns:

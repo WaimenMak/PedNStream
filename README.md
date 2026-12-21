@@ -91,6 +91,10 @@ demand:
     base_lambda: 5
 ```
 
+An unknown key in `simulation`, `default_link`, a `links` entry or a `demand.origin_<id>`
+section that uses a built-in pattern is an error (`InvalidConfigError`) when the
+configuration is loaded, so a typo such as `k_jamm` is not silently ignored.
+
 ### Route Choice Parameters
 
 Route choice is set in the optional `path_finder` section under `simulation`. Every key is

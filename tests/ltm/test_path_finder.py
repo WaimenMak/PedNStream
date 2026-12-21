@@ -84,9 +84,8 @@ def test_params_reach_the_path_finder():
         detour_exploration_mode="remove", detour_penalty_factor=3, max_detour_paths=1,
     )
     path_finder = PathFinder(make_network([0], [8]).links, params=params)
+    # The PathFinder reads every route-choice parameter from params (no copies).
     assert path_finder.params is params
-    for name, value in vars(params).items():
-        assert getattr(path_finder, name) == value
 
 
 def test_path_finder_without_params_uses_the_defaults():

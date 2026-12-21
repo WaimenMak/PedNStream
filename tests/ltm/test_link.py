@@ -112,6 +112,7 @@ class TestLink:
         link = Separator(link_config)
         with pytest.raises(ValueError):
             link.reverse_link = link  # Setting reverse link to itself should raise ValueError
+        assert link.reverse_link is None  # the invalid value is not stored
         
 
     def test_is_controller_true(self, link_config):
@@ -196,3 +197,25 @@ class TestLinkFlowInterface:
     def test_endpoints_are_node_ids(self):
         forward, _ = _regular_pair()
         assert (forward.start_node, forward.end_node) == (1, 2)
+
+
+def test_separator_records_both_gate_widths():
+    """A separator's gates follow its width, and both gate widths are recorded each step."""
+    from pednstream.ltm.link import Separator
+    common = dict(unit_time=1, length=12, width=2, free_flow_speed=1.4, k_critical=0.5, k_jam=5.0)
+    forward = Separator(LinkConfig(link_id=(1, 2), start_node=1, end_node=2, **common))
+    reverse = Separator(LinkConfig(link_id=(2, 1), start_node=2, end_node=1, **common))
+    forward.reverse_link, reverse.reverse_link = reverse, forward
+    for link in (forward, reverse):
+        link.allocate_state(10)
+
+    for link in (forward, reverse):
+        link.update_speeds(1)
+    forward.separator_width = 0.5  # the reverse link gets the other 1.5
+    for link in (forward, reverse):
+        link.update_speeds(2)
+
+    for link, width in ((forward, 0.5), (reverse, 1.5)):
+        assert link.separator_width_data[1:3].tolist() == [1.0, width]
+        assert link.front_gate_width_data[1:3].tolist() == [1.0, width]
+        assert link.back_gate_width_data[1:3].tolist() == [1.0, width]

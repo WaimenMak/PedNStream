@@ -1,571 +1,452 @@
+"""Unit tests for pednstream.utils.config."""
+
+import copy
 import textwrap
-from pathlib import Path
 
 import numpy as np
 import pytest
-import yaml
 
-from pednstream.utils.config import load_config, validate_config
-from pednstream.exceptions import RequiredConfigError, InvalidConfigError
+from pednstream.exceptions import InvalidConfigError, RequiredConfigError
+from pednstream.ltm.network import Network
+from pednstream.utils.config import (
+    LINK_PARAMETERS,
+    DemandParams,
+    PathFinderParams,
+    ScenarioParams,
+    build_configs,
+    read_scenario,
+    _validate_links,
+    load_config,
+    validate_config,
+)
 
+# Small network: 0 - 1 - 2 - 3, plus 1 - 4
+ADJ = np.zeros((5, 5), dtype=int)
+for i, j in [(0, 1), (1, 2), (2, 3), (1, 4)]:
+    ADJ[i, j] = ADJ[j, i] = 1
 
-def write_yaml(tmp_path, name, content: str) -> Path:
-    """Helper to write a small YAML file in a tmp directory."""
-    path = tmp_path / name
-    path.write_text(textwrap.dedent(content))
-    return path
+DEFAULT_LINK = {
+    "length": 50,
+    "width": 2,
+    "free_flow_speed": 1.1,
+    "k_critical": 2,
+    "k_jam": 6,
+}
 
+BASE_CONFIG = {
+    "network": {"origin_nodes": [0, 2], "destination_nodes": [3]},
+    "simulation": {"simulation_steps": 10, "unit_time": 1.0},
+    "default_link": DEFAULT_LINK,
+}
 
-class TestLoadConfig:
-    def test_minimal_valid_config_uses_defaults(self, tmp_path):
-        """Minimal YAML: check required fields and defaulted options."""
-        yaml_content = """
-        simulation:
-          simulation_steps: 10
-          unit_time: 1.0
-        network:
-          origin_nodes: [0, 1]
-        default_link:
-          length: 100
-          width: 2
-          free_flow_speed: 1.1
-          k_critical: 2
-          k_jam: 6
-        """
-        cfg_path = write_yaml(tmp_path, "minimal.yaml", yaml_content)
+SCENARIO_YAML = """
+network:
+  origin_nodes: [0, 2]
+  destination_nodes: [3]
+simulation:
+  simulation_steps: 10
+  unit_time: 1.0
+  seed: 42
+  path_finder:
+    k_paths: 3
+default_link:
+  length: 50
+  width: 2
+  free_flow_speed: 1.1
+  k_critical: 2
+  k_jam: 6
+links:
+  "1_2":
+    length: 120
+demand:
+  origin_0:
+    peak_lambda: 10
+controllers:
+  nodes: [1]
+  links: ["2_3"]
+od_flows_csv: my_od.csv
+"""
 
-        config = load_config(str(cfg_path))
-
-        params = config["params"]
-        assert params["simulation_steps"] == 10
-        assert params["unit_time"] == 1.0
-        assert params["assign_flows_type"] == "classic"
-        assert params["seed"] is None
-        assert params["links"] == {}
-        assert params["demand"] == {}
-        assert params["controllers"] == {}
-
-        assert config["origin_nodes"] == [0, 1]
-        assert config["destination_nodes"] == []
-        assert config["adjacency_matrix"] is None  # present but None when not in YAML
-        assert "od_flows" not in config
-
-    def test_assemble_network_config_with_adjacency_matrix(self):
-        """_assemble_network_config should convert adjacency_matrix to np.ndarray."""
-        params = {"some": "value"}
-        config = {
-            "network": {
-                "origin_nodes": [0],
-                "destination_nodes": [1],
-                "adjacency_matrix": [
-                    [0, 1],
-                    [1, 0],
-                ],
-            }
-        }
-
-        from pednstream.utils.config import _assemble_network_config
-
-        network_config = _assemble_network_config(params, config)
-
-        assert network_config["params"] is params
-        assert network_config["origin_nodes"] == [0]
-        assert network_config["destination_nodes"] == [1]
-
-        assert "adjacency_matrix" in network_config
-        adj = network_config["adjacency_matrix"]
-        assert isinstance(adj, np.ndarray)
-        assert adj.shape == (2, 2)
-        assert np.array_equal(adj, np.array([[0, 1], [1, 0]]))
+OD_CSV = "origin,destination,weight\n0,3,10.5\n2,3,0\n9,3,1\n"
 
 
-class TestValidateConfig:
-    def test_valid_config_passes(self):
-        """Fully specified config should not raise."""
-        cfg = {
-            "network": {"origin_nodes": [0, 1]},
-            "simulation": {"simulation_steps": 10, "unit_time": 1.0},
-            "default_link": {
-                "length": 10,
-                "width": 1,
-                "free_flow_speed": 1.0,
-                "k_critical": 1,
-                "k_jam": 2,
-            },
-        }
-
-        validate_config(cfg)  # no exception expected
-
-    @pytest.mark.parametrize("missing_section", ["network", "simulation", "default_link"])
-    def test_missing_section_raises(self, missing_section):
-        """If a whole section is missing, raise RequiredConfigError."""
-        cfg = {
-            "network": {"origin_nodes": [0]},
-            "simulation": {"simulation_steps": 10, "unit_time": 1.0},
-            "default_link": {
-                "length": 10,
-                "width": 1,
-                "free_flow_speed": 1.0,
-                "k_critical": 1,
-                "k_jam": 2,
-            },
-        }
-        cfg.pop(missing_section)
-
-        with pytest.raises(RequiredConfigError) as excinfo:
-            validate_config(cfg)
-
-        msg = str(excinfo.value)
-        assert f"Missing required section in configuration: {missing_section}" in msg
-
-    def test_validate_config_with_real_delft_sim_params(self):
-        """validate_config should accept the real Delft sim_params structure."""
-        here = Path(__file__).resolve().parent
-        cfg_path = here / "data" / "delft" / "sim_params.yaml"
-
-        with cfg_path.open("r") as f:
-            raw_cfg = yaml.safe_load(f)
-
-        validate_config(raw_cfg)
-
-    @pytest.mark.parametrize(
-        "section, field",
-        [
-            ("network", "origin_nodes"),
-            ("simulation", "simulation_steps"),
-            ("simulation", "unit_time"),
-            ("default_link", "length"),
-            ("default_link", "width"),
-            ("default_link", "free_flow_speed"),
-            ("default_link", "k_critical"),
-            ("default_link", "k_jam"),
-        ],
+def make_params(**overrides) -> ScenarioParams:
+    """ScenarioParams for the 5-node test network."""
+    fields = dict(
+        origin_nodes=(0, 2),
+        destination_nodes=(3,),
+        simulation_steps=10,
+        unit_time=1.0,
+        default_link=DEFAULT_LINK,
+        link_overrides={},
+        demand={},
+        controller_nodes=frozenset(),
+        controller_links=frozenset(),
+        seed=42,
+        path_finder=PathFinderParams(k_paths=3),
+        adjacency_matrix=ADJ,
+        od_flows={},
     )
-    def test_missing_required_field_in_any_section_raises(self, section, field):
-        base_cfg = {
-            "network": {"origin_nodes": [0, 1]},
-            "simulation": {"simulation_steps": 10, "unit_time": 1.0},
-            "default_link": {
-                "length": 10,
-                "width": 1,
-                "free_flow_speed": 1.0,
-                "k_critical": 1,
-                "k_jam": 2,
-            },
-        }
+    fields.update(overrides)
+    return ScenarioParams(**fields)
 
-        cfg = {k: v.copy() for k, v in base_cfg.items()}
-        cfg[section].pop(field)
 
-        with pytest.raises(RequiredConfigError) as excinfo:
-            validate_config(cfg)
+def test_validate_config_accepts_valid_config():
+    cfg = copy.deepcopy(BASE_CONFIG)
+    cfg["od_flows"] = {"0_3": 10, "2_3": 5}
+    cfg["demand"] = {"origin_0": {"peak_lambda": 10}}
+    cfg["links"] = {"1_2": {"length": 120}}
 
-        msg = str(excinfo.value)
-        assert (
-            f"Missing required field in configuration: {field} in section {section}"
-            in msg
+    validate_config(cfg)
+
+
+def _set(path, value):
+    """Return a mutator that sets cfg[path[0]][path[1]]... = value."""
+    def mutate(cfg):
+        target = cfg
+        for key in path[:-1]:
+            target = target[key]
+        target[path[-1]] = value
+    return mutate
+
+
+def _drop(path):
+    def mutate(cfg):
+        target = cfg
+        for key in path[:-1]:
+            target = target[key]
+        target.pop(path[-1])
+    return mutate
+
+
+@pytest.mark.parametrize(
+    "mutate, exc, match",
+    [
+        pytest.param(_drop(["network"]), RequiredConfigError, "section in configuration: network", id="missing-section"),
+        pytest.param(_drop(["default_link", "k_jam"]), RequiredConfigError, "k_jam in section default_link", id="missing-field"),
+        pytest.param(_set(["od_flows"], {"9_3": 1}), InvalidConfigError, "origin 9", id="od-unknown-origin"),
+        pytest.param(_set(["od_flows"], {"0_9": 1}), InvalidConfigError, "destination 9", id="od-unknown-destination"),
+        pytest.param(_set(["od_flows"], {"0-3": 1}), InvalidConfigError, "Invalid od_flows key", id="od-malformed-key"),
+        pytest.param(
+            lambda c: (_set(["network", "destination_nodes"], [])(c), _set(["od_flows"], {"0_3": 1})(c)),
+            InvalidConfigError, "destination_nodes", id="od-without-destinations",
+        ),
+        pytest.param(
+            lambda c: (_set(["od_flows"], {"0_3": 1})(c), _set(["od_flows_csv"], "od.csv")(c)),
+            InvalidConfigError, "pick one", id="od-and-csv",
+        ),
+        pytest.param(
+            lambda c: (_drop(["network", "destination_nodes"])(c), _set(["od_flows_csv"], "od.csv")(c)),
+            InvalidConfigError, "destination_nodes", id="csv-without-destinations",
+        ),
+        pytest.param(_set(["demand"], {"node_0": {}}), InvalidConfigError, "Invalid demand key", id="demand-bad-prefix"),
+        pytest.param(_set(["demand"], {"origin_x": {}}), InvalidConfigError, "Invalid demand key", id="demand-non-int"),
+        pytest.param(_set(["demand"], {"origin_9": {}}), InvalidConfigError, "origin 9", id="demand-unknown-origin"),
+        pytest.param(
+            _set(["default_link", "k_jamm"], 6), InvalidConfigError,
+            r"default_link: unknown parameter\(s\) \['k_jamm'\]", id="default-link-unknown-key",
+        ),
+        pytest.param(
+            _set(["links"], {"1_2": {"lenght": 120}}), InvalidConfigError,
+            r"links.1_2: unknown parameter\(s\) \['lenght'\]", id="link-unknown-key",
+        ),
+        pytest.param(
+            _set(["simulation", "steps"], 10), InvalidConfigError,
+            r"simulation: unknown parameter\(s\) \['steps'\]", id="simulation-unknown-key",
+        ),
+        pytest.param(
+            _set(["demand"], {"origin_0": {"pattern": "constant", "lambda": 3}}), InvalidConfigError,
+            r"demand.origin_0: unknown parameter\(s\) \['lambda'\]", id="demand-unknown-key",
+        ),
+        pytest.param(
+            _set(["demand"], {"origin_0": {"peak_lamda": 3}}), InvalidConfigError,
+            r"demand.origin_0: unknown parameter\(s\)", id="demand-default-pattern-unknown-key",
+        ),
+        pytest.param(
+            _set(["simulation", "path_finder"], {"theta": 10}),
+            InvalidConfigError, r"path_finder: unknown parameter\(s\) \['theta'\]", id="path-finder-unknown-key",
+        ),
+        pytest.param(
+            _set(["simulation", "path_finder"], {"detour_exploration_mode": "avoid"}),
+            InvalidConfigError, "detour_exploration_mode must be one of", id="path-finder-bad-mode",
+        ),
+    ],
+)
+def test_validate_config_rejects_invalid_config(mutate, exc, match):
+    cfg = copy.deepcopy(BASE_CONFIG)
+    mutate(cfg)
+
+    with pytest.raises(exc, match=match):
+        validate_config(cfg)
+
+
+def test_validate_config_accepts_all_known_keys():
+    cfg = copy.deepcopy(BASE_CONFIG)
+    cfg["simulation"].update(
+        seed=1, log_level="INFO", assign_flows_type="classic", path_finder={"k_paths": 2},
+    )
+    cfg["default_link"] = {name: 0.5 for name in LINK_PARAMETERS} | {"k_jam": 6, "fd_type": "yperman"}
+    cfg["links"] = {"1_2": {"length": 120, "front_gate_width": 1.0}}
+    cfg["demand"] = {
+        "origin_0": {"pattern": "single_peak", "base_lambda": 1, "peak_lambda": 5, "peak_position": 0.3},
+    }
+
+    validate_config(cfg)
+
+
+def test_custom_demand_pattern_accepts_any_key():
+    """Custom patterns receive the whole demand section, so their keys are not checked."""
+    cfg = copy.deepcopy(BASE_CONFIG)
+    cfg["demand"] = {"origin_0": {"pattern": "my_pattern", "rate": 3, "anything": [1, 2]}}
+
+    validate_config(cfg)
+
+
+@pytest.mark.parametrize(
+    "links, match",
+    [
+        pytest.param({"0_2": {}}, "no edge exists", id="link-missing-edge"),
+        pytest.param({"0_99": {}}, "out of bounds", id="link-out-of-bounds"),
+    ],
+)
+def test_validate_links_rejects_links_not_in_network(links, match):
+    cfg = copy.deepcopy(BASE_CONFIG)
+    cfg["links"] = links
+
+    with pytest.raises(InvalidConfigError, match=match):
+        _validate_links(cfg, adjacency_matrix=ADJ)
+
+
+@pytest.mark.parametrize("adjacency_source", ["npy_file", "inline_yaml"])
+def test_read_scenario_normalizes_config(tmp_path, adjacency_source):
+    yaml_text = SCENARIO_YAML
+    if adjacency_source == "npy_file":
+        np.save(tmp_path / "adj_matrix.npy", ADJ)
+    else:
+        yaml_text = yaml_text.replace(
+            "  destination_nodes: [3]\n",
+            f"  destination_nodes: [3]\n  adjacency_matrix: {ADJ.tolist()}\n",
         )
+    (tmp_path / "my_od.csv").write_text(OD_CSV)
+    cfg_path = tmp_path / "sim.yaml"
+    cfg_path.write_text(textwrap.dedent(yaml_text))
+
+    params = read_scenario(cfg_path)
+
+    np.testing.assert_array_equal(params.adjacency_matrix, ADJ)
+    assert params.origin_nodes == (0, 2)
+    assert params.destination_nodes == (3,)
+    assert params.simulation_steps == 10
+    assert params.seed == 42
+    assert params.assign_flows_type == "classic"
+    assert params.path_finder.k_paths == 3
+    assert params.link_overrides == {(1, 2): {"length": 120}}
+    assert isinstance(params.demand[0], DemandParams)
+    assert params.demand[0].peak_lambda == 10
+    assert params.controller_nodes == frozenset({1})
+    assert params.controller_links == frozenset({(2, 3)})
+    # Row with unknown origin 9 is filtered out, zero weight is kept
+    assert params.od_flows == {(0, 3): 10.5, (2, 3): 0.0}
 
 
-class TestValidateOdFlows:
-    """Tests for od_flows validation in validate_config."""
-
-    @pytest.fixture
-    def base_config(self):
-        return {
-            "network": {
-                "origin_nodes": [0, 1, 2],
-                "destination_nodes": [3, 4, 5],
-            },
-            "simulation": {"simulation_steps": 10, "unit_time": 1.0},
-            "default_link": {
-                "length": 10,
-                "width": 1,
-                "free_flow_speed": 1.0,
-                "k_critical": 1,
-                "k_jam": 2,
-            },
-        }
-
-    def test_valid_od_flows_passes(self, base_config):
-        """od_flows with valid origin/destination pairs should pass."""
-        cfg = base_config
-        cfg["od_flows"] = {
-            "0_3": 10,
-            "1_4": 20,
-            "2_5": 30,
-        }
-
-        validate_config(cfg)  # should not raise
-
-    def test_od_flows_without_destination_nodes_raises(self, base_config):
-        """od_flows requires destination_nodes to be defined."""
-        cfg = base_config
-        cfg["network"].pop("destination_nodes")
-        cfg["od_flows"] = {"0_3": 10}
-
-        with pytest.raises(InvalidConfigError) as excinfo:
-            validate_config(cfg)
-
-        msg = str(excinfo.value)
-        assert "destination_nodes" in msg
-
-    def test_od_flows_with_empty_destination_nodes_raises(self, base_config):
-        """od_flows requires destination_nodes to be non-empty."""
-        cfg = base_config
-        cfg["network"]["destination_nodes"] = []
-        cfg["od_flows"] = {"0_3": 10}
-
-        with pytest.raises(InvalidConfigError) as excinfo:
-            validate_config(cfg)
-
-        msg = str(excinfo.value)
-        assert "destination_nodes" in msg
-
-    def test_od_flows_invalid_origin_raises(self, base_config):
-        """od_flows key with origin not in origin_nodes should raise."""
-        cfg = base_config
-        cfg["od_flows"] = {"99_3": 10}  # 99 is not in origin_nodes [0, 1, 2]
-
-        with pytest.raises(InvalidConfigError) as excinfo:
-            validate_config(cfg)
-
-        msg = str(excinfo.value)
-        assert "origin 99" in msg
-        assert "not in origin_nodes" in msg
-
-    def test_od_flows_invalid_destination_raises(self, base_config):
-        """od_flows key with destination not in destination_nodes should raise."""
-        cfg = base_config
-        cfg["od_flows"] = {"0_99": 10}  # 99 is not in destination_nodes [3, 4, 5]
-
-        with pytest.raises(InvalidConfigError) as excinfo:
-            validate_config(cfg)
-
-        msg = str(excinfo.value)
-        assert "destination 99" in msg
-        assert "not in destination_nodes" in msg
-
-    def test_od_flows_malformed_key_raises(self, base_config):
-        """od_flows key with bad format should raise."""
-        cfg = base_config
-        cfg["od_flows"] = {"not_a_valid_key": 10}
-
-        with pytest.raises(InvalidConfigError) as excinfo:
-            validate_config(cfg)
-
-        msg = str(excinfo.value)
-        assert "Invalid od_flows key format" in msg
-
-
-class TestOdFlowsCsv:
-    """Tests for od_flows_csv loading (in load_config) and validation (in validate_config)."""
-
-    YAML_BODY = """
-    simulation:
-      simulation_steps: 10
-      unit_time: 1.0
-    network:
-      origin_nodes: [0, 1, 2]
-      destination_nodes: [3, 4, 5]
-    default_link:
-      length: 100
-      width: 2
-      free_flow_speed: 1.1
-      k_critical: 2
-      k_jam: 6
-    od_flows_csv: "od_flows.csv"
-    """
-
-    @pytest.fixture
-    def base_validate_config(self):
-        return {
-            "network": {
-                "origin_nodes": [0, 1, 2],
-                "destination_nodes": [3, 4, 5],
-            },
-            "simulation": {"simulation_steps": 10, "unit_time": 1.0},
-            "default_link": {
-                "length": 10,
-                "width": 1,
-                "free_flow_speed": 1.0,
-                "k_critical": 1,
-                "k_jam": 2,
-            },
-        }
-
-    @staticmethod
-    def write_csv(tmp_path: Path, name: str, rows: list[str]) -> Path:
-        csv_path = tmp_path / name
-        csv_path.write_text("\n".join(rows) + "\n")
-        return csv_path
-
-    def test_load_config_with_valid_od_flows_csv(self, tmp_path):
-        """od_flows_csv should be parsed into {(o, d): float} entries."""
-        self.write_csv(
-            tmp_path,
-            "od_flows.csv",
-            ["origin,destination,weight", "0,3,10.5", "1,4,20", "2,5,0"],
-        )
-        cfg_path = write_yaml(tmp_path, "sim.yaml", self.YAML_BODY)
-
-        config = load_config(str(cfg_path))
-
-        assert "od_flows" in config
-        od_flows = config["od_flows"]
-        assert od_flows == {(0, 3): 10.5, (1, 4): 20.0, (2, 5): 0.0}
-        for (o, d), v in od_flows.items():
-            assert isinstance(o, int) and isinstance(d, int)
-            assert isinstance(v, float)
-
-    def test_load_config_csv_silently_filters_unknown_pairs(self, tmp_path):
-        """Rows with origin/destination not in the declared nodes should be dropped."""
-        self.write_csv(
-            tmp_path,
-            "od_flows.csv",
-            [
-                "origin,destination,weight",
-                "0,3,10",      # valid
-                "99,3,5",      # origin not in origin_nodes -> filtered
-                "0,99,7",      # destination not in destination_nodes -> filtered
-                "1,4,15",      # valid
-            ],
-        )
-        cfg_path = write_yaml(tmp_path, "sim.yaml", self.YAML_BODY)
-
-        config = load_config(str(cfg_path))
-
-        assert config["od_flows"] == {(0, 3): 10.0, (1, 4): 15.0}
-
-    def test_load_config_csv_missing_file_raises(self, tmp_path):
-        """Referenced CSV file that does not exist should raise FileNotFoundError."""
-        cfg_path = write_yaml(tmp_path, "sim.yaml", self.YAML_BODY)
-
-        with pytest.raises(FileNotFoundError) as excinfo:
-            load_config(str(cfg_path))
-
-        assert "od_flows_csv" in str(excinfo.value)
-
-    def test_load_config_csv_missing_required_columns_raises(self, tmp_path):
-        """CSV without the required columns should raise InvalidConfigError."""
-        self.write_csv(
-            tmp_path,
-            "od_flows.csv",
-            ["from,to,value", "0,3,10"],  # wrong column names
-        )
-        cfg_path = write_yaml(tmp_path, "sim.yaml", self.YAML_BODY)
-
-        with pytest.raises(InvalidConfigError) as excinfo:
-            load_config(str(cfg_path))
-
-        assert "must have columns" in str(excinfo.value)
-
-    def test_load_config_both_od_flows_and_csv_raises(self, tmp_path):
-        """Specifying both od_flows and od_flows_csv should raise InvalidConfigError."""
-        self.write_csv(
-            tmp_path,
-            "od_flows.csv",
-            ["origin,destination,weight", "0,3,10"],
-        )
-        yaml_body = """
+@pytest.mark.parametrize(
+    "network_extra, match",
+    [
+        pytest.param("  adjacency_matrix: [[0, 1], [1, 0]]\n", "pick one", id="inline-and-file-adjacency"),
+        pytest.param("", "no edge exists", id="link-not-in-network"),
+    ],
+)
+def test_read_scenario_rejects_inconsistent_config(tmp_path, network_extra, match):
+    np.save(tmp_path / "adj_matrix.npy", ADJ)
+    cfg_path = tmp_path / "sim.yaml"
+    cfg_path.write_text(
+        "network:\n"
+        "  origin_nodes: [0]\n"
+        + network_extra
+        + textwrap.dedent("""
         simulation:
           simulation_steps: 10
           unit_time: 1.0
-        network:
-          origin_nodes: [0, 1, 2]
-          destination_nodes: [3, 4, 5]
         default_link:
-          length: 100
+          length: 50
           width: 2
           free_flow_speed: 1.1
           k_critical: 2
           k_jam: 6
-        od_flows_csv: "od_flows.csv"
-        od_flows:
-          "0_3": 10
-        """
-        cfg_path = write_yaml(tmp_path, "sim.yaml", yaml_body)
+        links:
+          "0_2":
+            length: 120
+        """)
+    )
 
-        with pytest.raises(InvalidConfigError) as excinfo:
-            load_config(str(cfg_path))
-
-        assert "od_flows" in str(excinfo.value)
-        assert "od_flows_csv" in str(excinfo.value)
-
-    def test_validate_config_csv_without_destination_nodes_raises(
-        self, base_validate_config
-    ):
-        """od_flows_csv requires destination_nodes to be defined."""
-        cfg = base_validate_config
-        cfg["network"].pop("destination_nodes")
-        cfg["od_flows_csv"] = "od_flows.csv"
-
-        with pytest.raises(InvalidConfigError) as excinfo:
-            validate_config(cfg)
-
-        assert "destination_nodes" in str(excinfo.value)
-
-    def test_validate_config_csv_with_empty_destination_nodes_raises(
-        self, base_validate_config
-    ):
-        """od_flows_csv requires destination_nodes to be non-empty."""
-        cfg = base_validate_config
-        cfg["network"]["destination_nodes"] = []
-        cfg["od_flows_csv"] = "od_flows.csv"
-
-        with pytest.raises(InvalidConfigError) as excinfo:
-            validate_config(cfg)
-
-        assert "destination_nodes" in str(excinfo.value)
-
-    def test_validate_config_both_od_flows_and_csv_raises(self, base_validate_config):
-        """validate_config should reject specifying both od_flows and od_flows_csv."""
-        cfg = base_validate_config
-        cfg["od_flows"] = {"0_3": 10}
-        cfg["od_flows_csv"] = "od_flows.csv"
-
-        with pytest.raises(InvalidConfigError) as excinfo:
-            validate_config(cfg)
-
-        msg = str(excinfo.value)
-        assert "od_flows" in msg and "od_flows_csv" in msg
+    with pytest.raises(InvalidConfigError, match=match):
+        read_scenario(cfg_path)
 
 
-class TestValidateDemand:
-    """Tests for demand validation in validate_config."""
+@pytest.mark.parametrize(
+    "csv_text, exc",
+    [
+        pytest.param(None, FileNotFoundError, id="missing-file"),
+        pytest.param("from,to,value\n0,3,1\n", InvalidConfigError, id="missing-columns"),
+    ],
+)
+def test_od_flows_from_file_rejects_bad_input(tmp_path, csv_text, exc):
+    csv_path = tmp_path / "od_flows.csv"
+    if csv_text is not None:
+        csv_path.write_text(csv_text)
 
-    @pytest.fixture
-    def base_config(self):
-        return {
-            "network": {
-                "origin_nodes": [0, 1, 2],
-            },
-            "simulation": {"simulation_steps": 10, "unit_time": 1.0},
-            "default_link": {
-                "length": 10,
-                "width": 1,
-                "free_flow_speed": 1.0,
-                "k_critical": 1,
-                "k_jam": 2,
-            },
-        }
+    with pytest.raises(exc):
+        make_params().od_flows_from_file(csv_path)
 
-    def test_valid_demand_passes(self, base_config):
-        """demand with valid origin references should pass."""
-        cfg = base_config
-        cfg["demand"] = {
-            "origin_0": {"peak_lambda": 10, "base_lambda": 5},
-            "origin_1": {"peak_lambda": 20, "base_lambda": 10},
-        }
 
-        validate_config(cfg)  # should not raise
+def test_build_configs_creates_links_and_nodes():
+    params = make_params(
+        link_overrides={(1, 2): {"length": 120, "front_gate_width": 0.5}},
+        controller_links=frozenset({(2, 3)}),
+        demand={0: DemandParams(peak_lambda=10)},
+    )
 
-    def test_demand_invalid_origin_raises(self, base_config):
-        """demand key referencing non-existent origin should raise."""
-        cfg = base_config
-        cfg["demand"] = {
-            "origin_99": {"peak_lambda": 10, "base_lambda": 5},  # 99 not in origin_nodes
-        }
+    configs = build_configs(params)
 
-        with pytest.raises(InvalidConfigError) as excinfo:
-            validate_config(cfg)
+    assert set(configs) == {"network", "simulation"}
+    network_config, simulation_config = configs["network"], configs["simulation"]
 
-        msg = str(excinfo.value)
-        assert "origin 99" in msg
-        assert "not in origin_nodes" in msg
+    links = {link.link_id: link for link in network_config.links}
+    assert set(links) == {
+        (0, 1), (1, 0), (1, 2), (2, 1), (2, 3), (3, 2), (1, 4), (4, 1),
+    }
+    # Overrides apply in both directions; gate widths swap on the reverse link
+    assert links[(1, 2)].length == links[(2, 1)].length == 120
+    assert links[(0, 1)].length == 50
+    assert (links[(1, 2)].front_gate_width, links[(1, 2)].back_gate_width) == (0.5, 2)
+    assert (links[(2, 1)].front_gate_width, links[(2, 1)].back_gate_width) == (2, 0.5)
+    assert {lid for lid, link in links.items() if link.is_controller} == {(2, 3), (3, 2)}
 
-    def test_demand_malformed_key_raises(self, base_config):
-        """demand key with bad format should raise."""
-        cfg = base_config
-        cfg["demand"] = {
-            "bad_key": {"peak_lambda": 10},
-        }
+    # Node types are left to the Network: degree-1 and plain degree-2 nodes are
+    # one-to-one; OD degree-2 nodes and hubs are regular
+    assert all(node.type is None for node in network_config.nodes)
+    network = Network(network_config)
+    network.create()
+    node_types = {node_id: node.type for node_id, node in network.nodes.items()}
+    assert node_types == {
+        0: "onetoone", 1: "regular", 2: "regular", 3: "onetoone", 4: "onetoone",
+    }
+    assert network_config.origin_nodes == (0, 2)
+    assert network_config.destination_nodes == (3,)
 
-        with pytest.raises(InvalidConfigError) as excinfo:
-            validate_config(cfg)
+    assert simulation_config.simulation_steps == 10
+    assert simulation_config.unit_time == 1.0
+    assert simulation_config.seed == 42
+    assert simulation_config.assign_flows_type == "classic"
+    assert simulation_config.path_finder == PathFinderParams(k_paths=3)
+    assert simulation_config.demand_params is params.demand
+    assert simulation_config.od_flows == {}
 
-        msg = str(excinfo.value)
-        assert "Invalid demand key format" in msg
 
-class TestValidateLinks:
-    """Tests for links validation in validate_config."""
+def test_build_configs_passes_od_flows():
+    params = make_params(od_flows={(0, 3): 10.5, (2, 3): 0.0})
 
-    @pytest.fixture
-    def base_config(self):
-        return {
-            "network": {
-                "origin_nodes": [0],
-            },
-            "simulation": {"simulation_steps": 10, "unit_time": 1.0},
-            "default_link": {
-                "length": 10,
-                "width": 1,
-                "free_flow_speed": 1.0,
-                "k_critical": 1,
-                "k_jam": 2,
-            },
-        }
+    simulation_config = build_configs(params)["simulation"]
 
-    @pytest.fixture
-    def adjacency_matrix(self):
-        # 0 -- 1 -- 2 (linear chain)
-        return np.array([[0, 1, 0], [1, 0, 1], [0, 1, 0]])
+    assert simulation_config.od_flows == {(0, 3): 10.5, (2, 3): 0.0}
 
-    def test_valid_links_passes(self, base_config, adjacency_matrix):
-        """links referencing existing edges should pass."""
-        cfg = base_config
-        cfg["links"] = {
-            "0_1": {"length": 50},
-            "1_2": {"length": 60},
-        }
 
-        validate_config(cfg, adjacency_matrix=adjacency_matrix)  # should not raise
+def test_read_scenario_reads_edge_distances_and_positions(tmp_path):
+    """edge_distances.pkl sets link lengths (YAML `links` wins); node_positions.json sets positions."""
+    import json
+    import pickle
 
-    def test_links_non_existent_edge_raises(self, base_config, adjacency_matrix):
-        """links referencing non-existent edge should raise."""
-        cfg = base_config
-        cfg["links"] = {
-            "0_2": {"length": 50},  # no direct edge between 0 and 2
-        }
+    np.save(tmp_path / "adj_matrix.npy", ADJ)
+    (tmp_path / "my_od.csv").write_text(OD_CSV)
+    yaml_text = textwrap.dedent(SCENARIO_YAML).replace('  "1_2":\n    length: 120\n', '  "2_1":\n    width: 3\n')
+    (tmp_path / "sim.yaml").write_text(yaml_text)
+    distances = {
+        (0, 1): 10.0, (1, 0): 11.0,  # the i < j distance is used for both directions
+        (2, 1): 20.0,                # only the reverse key exists
+        (2, 3): 30.0,
+        (0, 3): 99.0,                # not a link: ignored
+    }
+    with open(tmp_path / "edge_distances.pkl", "wb") as f:
+        pickle.dump(distances, f)
+    (tmp_path / "node_positions.json").write_text(json.dumps({str(n): [n, 2 * n] for n in range(5)}))
 
-        with pytest.raises(InvalidConfigError) as excinfo:
-            validate_config(cfg, adjacency_matrix=adjacency_matrix)
+    params = read_scenario(tmp_path / "sim.yaml")
 
-        msg = str(excinfo.value)
-        assert "no edge exists" in msg
-        assert "0_2" in msg
+    assert params.link_overrides == {
+        (0, 1): {"length": 10.0},
+        (2, 1): {"length": 20.0, "width": 3},  # YAML key kept, length added
+        (2, 3): {"length": 30.0},
+    }  # (1, 4) has no distance: default length
+    assert params.positions == {n: (n, 2 * n) for n in range(5)}
 
-    def test_links_out_of_bounds_raises(self, base_config, adjacency_matrix):
-        """links referencing node index out of bounds should raise."""
-        cfg = base_config
-        cfg["links"] = {
-            "0_99": {"length": 50},  # 99 is out of bounds
-        }
+    configs = build_configs(params)
+    lengths = {link.link_id: link.length for link in configs["network"].links}
+    assert lengths[(0, 1)] == lengths[(1, 0)] == 10.0
+    assert lengths[(1, 2)] == lengths[(2, 1)] == 20.0
+    assert lengths[(1, 4)] == DEFAULT_LINK["length"]
+    assert configs["network"].positions[3] == (3, 6)
 
-        with pytest.raises(InvalidConfigError) as excinfo:
-            validate_config(cfg, adjacency_matrix=adjacency_matrix)
 
-        msg = str(excinfo.value)
-        assert "out of bounds" in msg
+def test_yaml_link_length_wins_over_edge_distances(tmp_path):
+    import pickle
 
-    def test_links_malformed_key_raises(self, base_config, adjacency_matrix):
-        """links key with bad format should raise."""
-        cfg = base_config
-        cfg["links"] = {
-            "not_valid": {"length": 50},
-        }
+    np.save(tmp_path / "adj_matrix.npy", ADJ)
+    (tmp_path / "my_od.csv").write_text(OD_CSV)
+    (tmp_path / "sim.yaml").write_text(textwrap.dedent(SCENARIO_YAML))  # links: 1_2 length 120
+    with open(tmp_path / "edge_distances.pkl", "wb") as f:
+        pickle.dump({(1, 2): 20.0}, f)
 
-        with pytest.raises(InvalidConfigError) as excinfo:
-            validate_config(cfg, adjacency_matrix=adjacency_matrix)
+    assert read_scenario(tmp_path / "sim.yaml").link_overrides == {(1, 2): {"length": 120}}
 
-        msg = str(excinfo.value)
-        assert "Invalid links key format" in msg
 
-    def test_links_without_adjacency_skips_validation(self, base_config):
-        """links present but no adjacency_matrix passed should skip validation."""
-        cfg = base_config
-        cfg["links"] = {
-            "0_99": {"length": 50},  # would fail if validated
-        }
+# Unquoted "i_j" keys: YAML allows "_" as a digit separator, so 0_1 is read as the
+# number 1. The loader must reject them with InvalidConfigError, not crash.
+_UNQUOTED_BASE = """
+network:
+  adjacency_matrix: [[0, 1, 0], [1, 0, 1], [0, 1, 0]]
+  origin_nodes: [0]
+  destination_nodes: [2]
+simulation:
+  simulation_steps: 10
+  unit_time: 10
+default_link:
+  length: 50
+  width: 1
+  free_flow_speed: 1.5
+  k_critical: 2
+  k_jam: 6
+demand:
+  origin_0:
+    peak_lambda: 5
+"""
 
-        validate_config(cfg)  # should not raise (no adjacency passed)
+
+@pytest.mark.parametrize(
+    "section, label",
+    [
+        pytest.param("od_flows:\n  0_2: 1\n", "od_flows", id="od_flows"),
+        pytest.param("links:\n  0_1:\n    width: 2\n", "links", id="links"),
+        pytest.param("controllers:\n  links: [1_2]\n", "controllers.links", id="controllers-links"),
+    ],
+)
+def test_unquoted_pair_key_is_an_invalid_config(tmp_path, section, label):
+    path = tmp_path / "sim_params.yaml"
+    path.write_text(_UNQUOTED_BASE + section)
+
+    with pytest.raises(InvalidConfigError, match=rf"Invalid {label} key .* quote it"):
+        load_config(path)
+
+
+@pytest.mark.parametrize(
+    "section",
+    [
+        pytest.param("od_flows:\n  '0_2': 1\n", id="od_flows"),
+        pytest.param("links:\n  '0_1':\n    width: 2\n", id="links"),
+        pytest.param("controllers:\n  links: ['1_2']\n", id="controllers-links"),
+    ],
+)
+def test_quoted_pair_key_loads(tmp_path, section):
+    path = tmp_path / "sim_params.yaml"
+    path.write_text(_UNQUOTED_BASE + section)
+
+    load_config(path)

@@ -30,7 +30,7 @@ The figure below summarizes the workflow we follow in development. We encourage 
 
 ## C. You want to make changes to the code base
 
-PedNstream is been developed for **Python 3.11**, and tested on Windows, Linux, and MacOS. 
+PedNstream is been developed for **Python 3.11-3.14**, and tested on Windows, Linux, and MacOS. 
 
 ### Announce your plan
 
@@ -84,6 +84,58 @@ If you have write access to the PedNstream GitHub repository, skip to the sectio
 
 8. Update the user/developer documentation if relevant. Undocumented contributions will not be merged.
 
+### Logging
+
+PedNStream uses Python's standard `logging` module. Nothing is specific to PedNStream except
+the small helper module `src/pednstream/log.py`. How users turn logging on is described in
+the [README](README.md#logging).
+
+```
+pednstream                       <- level and handlers are set here (configure_logging, log_level)
+├── pednstream.ltm.simulation    set-up summary, run start and end
+├── pednstream.ltm.od_manager    demand defaults, OD flows
+├── pednstream.ltm.path_finder   routes, missing paths
+├── pednstream.ltm.link_flow     per-step link events
+├── pednstream.ltm.node          per-step node events
+├── pednstream.viz.live          live viewer
+└── pednstream.viz.plots         saved animations
+```
+
+1. **One logger per module.** Each module creates its logger once, when it is imported:
+   `logger = logging.getLogger(__name__)`. Because module names start with `pednstream.`,
+   every logger is a child of the `pednstream` logger. A message goes up the tree to
+   `pednstream`, so the level and output set there apply to the whole library. No logger is
+   passed between objects. Each record carries its module's name, so you can see where a
+   message comes from.
+2. **Silent by default.** `import pednstream` attaches only a `logging.NullHandler` to the
+   `pednstream` logger and sets no level, as the Python documentation recommends for
+   libraries. Messages are dropped until you set up output: with `ps.configure_logging`, or
+   with your own `logging` setup, because messages also reach the root logger.
+3. **`configure_logging(level, file=None, console=True, fmt=...)`** sets the level of the
+   `pednstream` logger, then attaches a console handler (stderr) and, if `file` is given, a
+   file handler. It marks the handlers it adds, so calling it again replaces them instead of
+   adding duplicates. While its handlers are attached it stops messages from also going to
+   the root logger, so a line is never printed twice.
+4. **`simulation.log_level` in the YAML** is checked when the configuration is loaded (an
+   unknown name raises `InvalidConfigError`). It is applied as the first thing when the
+   `Simulation` is built, so it already covers the set-up messages (demand, routes). It only
+   sets the level; it adds no output, so combine it with `configure_logging` or your own
+   handlers.
+
+**When adding log messages to PedNStream:**
+
+- Get the module's logger with `logging.getLogger(__name__)`. Never create handlers, and
+  never call `print`.
+- Choose the level from the table in the README: `WARNING` when the run works around a
+  problem, `INFO` for at most a few lines per run, `DEBUG` for anything that can happen
+  every step.
+- In code that runs every step (`link_flow.py`, `link.py`, `node.py`, the turning fractions
+  in `path_finder.py`), pass the values as arguments, never in an f-string:
+  `logger.debug("Negative receiving flow %s on link %s", flow, link.link_id)`. The text is
+  then only built when the message is actually written. If preparing the values costs
+  something itself, check first:
+  `if logger.isEnabledFor(logging.DEBUG): ...`.
+
 ### Submitting your contribution
 
 1. Push your feature branch to (your fork of) the PedNStream GitHub repository.
@@ -110,7 +162,7 @@ We use Sphinx and Markdown to write documentation for the PedNStream. The root o
 
 1. [Announce your plan.](https://github.com/WaimenMak/PedNStream/blob/dev/CONTRIBUTING.md#announce-your-plan)
 2. Follow the same steps to set up a development environment for [making changes to the code base](https://github.com/WaimenMak/PedNStream/blob/dev/CONTRIBUTING.md#set-up-a-local-development-environment-to-work-on-your-changes).
-3. Install the dependencies in `docs/requirements.txt` using `pip install -r docs/requirments.txt` (Sphnix will also be installed).
+3. Install the documentation tools with `pip install -e ".[dev]"` (the `dev` extra includes Sphinx, MyST and the Read the Docs theme).
 4. Update the documentation using Markdown. If unfamiliar with writing Markdown for MyST consult their [guides and documentation](https://myst-parser.readthedocs.io/en/latest/syntax/optional.html).
 5. Make sure your contributions are built without errors. Go to the `docs` directory in the terminal with `cd docs/`. Then, build the documentation using `make html`.
 6. [Submit your contribution](https://github.com/WaimenMak/PedNStream/blob/dev/CONTRIBUTING.md#submitting-your-contribution) for review.

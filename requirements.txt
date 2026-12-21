@@ -1,8 +1,10 @@
-# Core dependencies
+# Core dependencies (keep in sync with [project] dependencies in pyproject.toml)
 numpy>=1.21.0
 scipy>=1.7.0
 matplotlib>=3.4.0
 networkx>=2.6.0
+pyyaml>=6.0
+pandas>=2.0.0
 
 # Additional requirements for video generation functionality
 selenium>=4.0.0

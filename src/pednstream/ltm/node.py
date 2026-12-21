@@ -1,29 +1,84 @@
-import numpy as np
-from collections import defaultdict
-from scipy.optimize import linprog
-from .link import BaseLink
-from .solver import NodeFlowSolver
-from collections import defaultdict
-from dataclasses import dataclass
-from typing import Optional, List
-from pednstream.ltm import DemandGenerator
-from typing import Optional
+"""Nodes of the network: where links meet and flows are assigned (node model)."""
 
-@dataclass
+import logging
+
+import numpy as np
+from dataclasses import dataclass
+from typing import Optional
+from pednstream.ltm import solver
+from pednstream.ltm.link import VirtualLink, VirtualLinkCreator, virtual_link_config
+
+logger = logging.getLogger(__name__)  # per-step code: lazy "%s" arguments only
+
+# Node types, which decide how flows are assigned at the node (see solver.solve).
+NODE_TYPES = ("onetoone", "regular")
+
+
+def node_type(incoming_links: int, outgoing_links: int, is_od: bool) -> str:
+    """Type of a node, from its physical links and whether it is an origin/destination.
+
+    A "onetoone" node has exactly two incoming and two outgoing links once its virtual
+    links are added: each incoming link has a single onward link, so flows are assigned
+    directly. Any other node is "regular" and uses the node model with turning fractions.
+
+    - 2 in and 2 out (a node between two neighbors): "onetoone", unless it is an
+      origin/destination, whose virtual links add a third pair: then "regular".
+    - 1 in and 1 out (a dead end, which gets virtual links): "onetoone".
+    - otherwise: "regular".
+
+    Args:
+        incoming_links (int): number of physical links that end at the node.
+        outgoing_links (int): number of physical links that start at the node.
+        is_od (bool): whether the node is an origin or a destination.
+
+    Returns:
+        str: "onetoone" or "regular".
+    """
+    if incoming_links == 2 and outgoing_links == 2:
+        return "regular" if is_od else "onetoone"
+    if incoming_links == 1 and outgoing_links == 1:
+        return "onetoone"
+    return "regular"
+
+
+@dataclass(frozen=True)
 class NodeConfig:
     """Static configuration for a Node. Only holds values known before simulation starts.
 
     Dynamic/runtime state (q, A_ub, mask, source_num, dest_num, edge_num,
-    virtual links, ods_in_turns) lives on Node itself.
+    virtual links) lives on Node itself. Route-choice state (turn probabilities and the
+    OD pairs per turn) is kept by the PathFinder, see path_finder.NodeTurnState.
+
+    ``type`` is "onetoone" or "regular" (see node_type). The default, None, lets the
+    Network derive it from the adjacency matrix; a given value is used as is.
+
+    ``turning_fractions`` and ``demand`` are optional and only useful for networks built in
+    code; the configuration loader (``pednstream.utils.config``) never sets them:
+
+    - ``turning_fractions``: starting turning fractions, a flat array of length ``edge_num``
+      (incoming x outgoing links, without U-turns) in the order the node model uses (see
+      solver.py). They are used every step unless route choice updates them (a PathFinder
+      does so for intersections on its routes). None: equal shares, set by
+      ``Network.network_loading`` at the first step.
+    - ``demand``: has no effect on a run. ``Network.allocate()`` resets the demand of every
+      origin node to zeros; assign it afterwards with ``Network.set_demand()`` (the
+      Simulation does this from the demand section of the configuration).
     """
     id: int
-    # node_type: str = "regular"          # "regular" or "onetoone"
-    gate_width: Optional[float] = None
-    turning_fractions: Optional[np.ndarray] = None
-    demand: Optional[np.ndarray] = None  # demand profile for origin node
+    type: Optional[str] = None
+    turning_fractions: Optional[np.ndarray] = None  # starting turning fractions, see above
+    demand: Optional[np.ndarray] = None  # overwritten by Network.allocate(), see above
     M: Optional[float] = 1e6            # penalty term for destination node
     w: Optional[float] = 1e-2           # penalty term for turning fractions
-    is_controller: bool = False         # whether this node is a controller, can be used to populate Network's controllers list
+    is_controller: bool = False         # whether this node is a controller node (gate control)
+
+    def __post_init__(self) -> None:
+        """Check that a given node type is a known one."""
+        if self.type is not None and self.type not in NODE_TYPES:
+            raise ValueError(
+                f"Node {self.id}: type must be one of {list(NODE_TYPES)} or None "
+                f"(derived from the network), got {self.type!r}."
+            )
 
 
 class Node:
@@ -37,9 +92,10 @@ class Node:
         self.demand = node_config.demand              # demand profile for origin node
         self.M = node_config.M                        # penalty for destination node
         self.w = node_config.w                        # penalty for turning fractions
-        self.gate_width = node_config.gate_width
-        self._demand: np.ndarray = field(default_factory=lambda: np.zeros(1))  # Default to an array of zeros if not provided
-        self.generator: Optional[DemandGenerator] = None
+        # "onetoone" or "regular". The Network derives it when the config gives None,
+        # see Network._create_nodes.
+        self._type = node_config.type
+        self.is_controller = node_config.is_controller  # whether this is a controller node (gate control)
 
         # --- Link containers (populated externally by Network) ---
         self.incoming_links: list = []
@@ -51,53 +107,16 @@ class Node:
         self.q = None           # flows for each edge, set in assign_flows
         self.A_ub = None        # LP constraint matrix, built in get_matrix_A
         self.mask = None        # boolean mask, built in init_mask
-        self.ods_in_turns = {}  # populated on-the-fly during path-finding/flow assignment
-        self.node_turn_probs = {}
-        self.turns_distances = {}
-        self.up_od_probs = defaultdict(lambda: defaultdict(int))
-        self.current_turn_probs_step = {}
-        self._type = ""    # TODO: see fime below. # "onetoone" or "regular"
 
-        self.is_controller = node_config.is_controller # whether this node is a controller, can be used to populate Network's controllers list
     # ------------------------------------------------------------------
-    # Properties: always in sync with the actual link lists — no stale
-    # state and no need to call init_node() just to read these values.
+    # Properties: computed from the link lists, so they are always in sync
+    # with them (no stored counts that could go stale).
     # ------------------------------------------------------------------
 
     @property
-    def type(self):
-        """Return the type of the node."""
+    def type(self) -> Optional[str]:
+        """Type of the node, "onetoone" or "regular" (see node_type); read-only."""
         return self._type
-    
-    @type.setter
-    # FIXME: The type can be deftermine when creating the NodeConfigs, 
-    # Consider removing this property and setter form here, and make it a responsibilbility of the inputs parser (see PR)
-    def type(self, value) -> None:
-        """Set the type of the node based on the adjacency matrix and origin/destination nodes."""
-        try:
-            adjacency_matrix, origin_nodes, destination_nodes = value 
-        except ValueError:
-            raise ValueError("Value must be a tuple of (adjacency_matrix, origin_nodes, destination_nodes)")
-        else:
-            incoming_links = np.sum(adjacency_matrix[: self.id])
-            outgoing_links = np.sum(adjacency_matrix[self.id :])
-        
-            # node type rules
-            if incoming_links >= 2 and outgoing_links >= 2:
-                if self.id in origin_nodes or self.id in destination_nodes:
-                    self._type = "regular"
-                    # Create virtual Node
-                    # FIXME: move creation of virtual links to be created in a separated method.
-                    # self._create_origin_destination(node_config) # These Are Links. 
-                else:  # do not create virtual links 
-                    self._type = "onetoone"  
-
-            elif incoming_links == 1 and outgoing_links ==1:
-                self._type = "onetoone"
-                # create virtual Node
-                # self._create_origin_destination(node_config)
-            # CONTINUE HERE: test this works as expected.
-            return None
 
     @property
     def source_num(self) -> int:
@@ -110,85 +129,42 @@ class Node:
         return len(self.outgoing_links)
 
     @property
+    def is_intersection(self) -> bool:
+        """Whether pedestrians choose between routes here (more than two incoming links).
+
+        Links come in pairs (one per direction) and origin/destination nodes add a pair of
+        virtual links, so a node with at most two incoming links has a single onward link
+        from each upstream link: there is nothing to choose.
+        """
+        return self.source_num > 2
+
+    @property
     def edge_num(self) -> int:
         """Number of turning edges (excludes U-turn from each source)."""
         return self.dest_num * self.source_num - self.source_num
 
-    def get_outgoing_link_to(self, down_node_id):
-        """Return the outgoing link from this node to a downstream node id."""
-        for link in self.outgoing_links:
-            if link.end_node is not None and link.end_node.node_id == down_node_id:
-                return link
-        return None
+    def create_virtual_links(self) -> None:
+        """Create a pair of virtual links (in/out) for an origin/destination node.
 
-        # Path finder attributes — pre-initialized to avoid hasattr checks in hot path
-        self.node_turn_probs = {}  # {(o,d): {(up_node, down_node): prob}}
-        self.turns_distances = {}  # {(o,d): {up_node: {down_node: distance}}}
-        self.up_od_probs = defaultdict(lambda: defaultdict(int))  # {up_node: {od_pair: prob}}
-        self.current_turn_probs_step = {}  # {od_pair: last_computed_timestep}
+        The virtual links are appended to the node's incoming and outgoing link lists.
+        This is a topology-only step: time-series state is allocated later with
+        ``Link.allocate_state()`` (see ``Network.allocate()``), and the demand profile
+        is assigned by the simulation layer (see ``Network.set_demand()``).
 
-    def create_virtual_links(self, params: dict, origin_nodes: list)-> None:
-        """Creates a pair virtual links for origin and destination nodes.Virtual links will be attached to the node's incoming and outgoing link lists.
-
-        Args:
-            params (dict): A dictionary containing configuration parameters virtual link parameters, including 'simulation_steps'.
-            origin_nodes (list): A list of node IDs that are considered origin nodes.
-        
         Returns:
            None.
         """
-        # TODO: can this be move one step up, to network creation?
-        from pednstream.ltm.link import VirtualLinkCreator
-        # Value pairs for incoming and outgoing virtual links
-        directions = [("in", True), ("out", False) ]
-
-        # Create vitural links
-        for direction, is_incoming in directions:
-            # create a link, and mark it as vitual
-            v_link = VirtualLinkCreator().create_link(params)
+        for direction, is_incoming in (("in", True), ("out", False)):
+            v_link = VirtualLinkCreator().create_link(virtual_link_config(self.id, direction))
             v_link.direction = direction
 
             if is_incoming:
-                # TODO: Reference over Id for end/start nodes. 
-                # Should the end_node be a reference to the node object or just the id? 
-                v_link.end_node = self.id
                 self.incoming_links.append(v_link)
                 self.virtual_incoming_link = v_link
             else:
-                v_link.start_node = self.id
                 self.outgoing_links.append(v_link)
                 self.virtual_outgoing_link = v_link
 
-        # Attach demand generator to node:
-        if self.id in origin_nodes and self.generator is not None:
-            demand_config = params.get('demand', {}).get(f"origin_{self.id}", {})
-
-            pattern = demand_config.get('pattern', 'gaussian_peaks')
-
-            self._init_demand_generator(params['simulation_steps'], params)
-            self.demand = self.generator.generate_custom(self.id, pattern)
-            # FIXME: implement logger for the following. 
-            # if self.logger and self.verbose:
-            #     self.logger.info(
-            #         f"Total demand of origin node {node.node_id}: {np.sum(node.demand)}"
-            #     )
-        else:
-            self.demand = np.zeros(params['simulation_steps'])
-
-        return None
-    
-    def _init_demand_generator(self, simulation_steps: int, config: dict) -> None:
-        """Creates a demand generator for the node, if it is an origin node.
-
-        Args:
-            simulation_steps (int): The number of simulation steps for which to generate demand.
-            config (dict): Configuration parameters for the demand generator.
-       
-        Returns:
-            None.
-        """
-        import logging
-        self.generator = DemandGenerator(simulation_steps=simulation_steps, params=config, logger=logging.getLogger('VirtualLink'))
         return None
 
     def init_mask(self):
@@ -202,9 +178,7 @@ class Node:
         np.fill_diagonal(self.mask, False)
 
     def get_matrix_A(self):
-        """
-        Get the matrix A_ub for the linear programming problem, only computed once.
-        """
+        """Get the matrix A_ub for the linear programming problem, only computed once."""
         row_num = self.source_num + self.dest_num
         # - source_num for the link from the same source-destination pair, now it is included in the source_num
         self.A_ub = np.zeros(
@@ -232,150 +206,29 @@ class Node:
         self.A_ub = np.delete(self.A_ub, start_idx, axis=1)
 
     def update_links(self, time_step):
-        """Update the upstream link's downstream cumulative outflow
-        q -->> [S1, S2, R1, R2, R3], already sum up the flows from/to the same link
+        """Write the node flows of a time step to the cumulative flows of its links.
+
+        The flow vector q is ordered [S1, S2, ..., R1, R2, ...]: first the outflow of
+        each incoming link, then the inflow of each outgoing link, each already summed
+        over all turning movements from or to that link.
+
+        Args:
+            time_step (int): current time step.
         """
         assert self.q is not None
         # whether length of q is number of edges
         assert len(self.q) == self.source_num + self.dest_num
 
-        for l, link in enumerate(self.incoming_links):
-            inflow = self.q[
-                l
-            ]  # here inflow is from the perspective of the node, which is the outflow of the link
+        for i, link in enumerate(self.incoming_links):
+            inflow = self.q[i]  # inflow into the node is the outflow of the link
             link.update_cum_outflow(inflow, time_step)
 
         for m, link in enumerate(self.outgoing_links):
             outflow = self.q[self.source_num + m]
             link.update_cum_inflow(outflow, time_step)
 
-    def update_node_turn_probs(
-        self, od_pair, time_step, alpha, beta, omega, temp, std_dev
-    ):
-        """Update turn probabilities for this node, P(down|up,od)."""
-        # Reuse the probabilities within the same timestep so one choice set
-        # is generated from one consistent utility/noise realization.
-        if self.current_turn_probs_step.get(od_pair) == time_step:
-            return self.node_turn_probs
-
-        for up_node, down_nodes in self.turns_distances[od_pair].items():
-            if down_nodes:
-                turns = list((up_node, down_node) for down_node in down_nodes)
-                distances = list(down_nodes.values())
-                densities = []
-                capacities = []
-                for down_node in down_nodes:
-                    link = self.get_outgoing_link_to(down_node)
-                    if link is not None:
-                        densities.append(
-                            np.maximum(
-                                link.get_density(max(0, time_step - 1))
-                                - link.k_critical,
-                                0,
-                            )
-                            / (link.k_jam - link.k_critical)
-                        )
-                        capacity = link.receiving_flow[
-                            max(0, time_step - 2)
-                        ]  # -2 steps is the most recent, the capacity of -1 step is -1 by default
-                        capacities.append(
-                            capacity
-                            if capacity >= 0
-                            else link.back_gate_width
-                            * link.free_flow_speed
-                            * link.k_critical
-                            * link.unit_time
-                        )
-                    else:
-                        # this is the case of origin/destination nodes, with down node id -1
-                        densities.append(0)
-                        capacities.append(100)
-
-                norm_densities = np.array(densities)
-                if std_dev == 0:
-                    time_variation = 0
-                else:
-                    time_variation = np.random.normal(0, std_dev, len(turns))
-                utilities = (
-                    alpha * np.array(distances) / (np.sum(distances) + 1e-6)
-                    + beta * norm_densities
-                    - omega * np.array(capacities) / (np.sum(capacities) + 1e-6)
-                ) + time_variation
-                exp_utilities = np.exp(-temp * utilities)
-                probs = exp_utilities / np.sum(exp_utilities)
-                self.node_turn_probs[od_pair].update(dict(zip(turns, probs)))
-
-        self.current_turn_probs_step[od_pair] = time_step
-        return self.node_turn_probs
-
-    def update_turning_fractions(
-        self, time_step: int, od_manager, alpha, beta, omega, temp, std_dev
-    ):
-        """Calculate turning fractions using stored turn probabilities."""
-        turning_fractions = np.zeros(self.edge_num)
-        # Update P(od|up) for each upstream node
-        for up_node, od_pairs in self.up_od_probs.items():
-            total_flow = 0
-            # First pass: calculate total flow
-            for od_pair in od_pairs:
-                flow = od_manager.get_od_flow(od_pair[0], od_pair[1], time_step)
-                od_pairs[od_pair] = flow
-                total_flow += flow
-
-            # Second pass: normalize to get probabilities
-            if total_flow > 0:
-                for od_pair in od_pairs:
-                    od_pairs[od_pair] /= total_flow
-            else:
-                # If no flow, set equal probabilities
-                n_pairs = len(od_pairs)
-                for od_pair in od_pairs:
-                    od_pairs[od_pair] = 1.0 / n_pairs if n_pairs > 0 else 0
-
-        # Calculate final turning fractions
-        upstream_nodes = [
-            link.start_node.node_id if link.start_node is not None else -1
-            for link in self.incoming_links
-        ]
-        downstream_nodes = [
-            link.end_node.node_id if link.end_node is not None else -1
-            for link in self.outgoing_links
-        ]
-
-        idx = 0
-        for up in upstream_nodes:
-            for down in downstream_nodes:
-                if up == down:
-                    continue
-                turn = (up, down)
-                prob_sum = 0
-
-                # Get all OD pairs for this turn
-                od_pairs = self.ods_in_turns.get(turn, set())
-                for od_pair in od_pairs:
-                    # P(down|up,od) from node_turn_probs
-                    self.update_node_turn_probs(
-                        od_pair,
-                        time_step=time_step,
-                        alpha=alpha,
-                        beta=beta,
-                        omega=omega,
-                        temp=temp,
-                        std_dev=std_dev,
-                    )
-                    turn_prob = self.node_turn_probs[od_pair].get(turn, 0)
-                    # P(od|up) from up_od_probs
-                    od_prob = self.up_od_probs[up].get(od_pair, 0)
-                    prob_sum += turn_prob * od_prob
-
-                turning_fractions[idx] = prob_sum
-                idx += 1
-
-        return turning_fractions
-
     def check_fractions(self):
-        """
-        Check if the turning fractions are valid and normalize if needed.
+        """Check if the turning fractions are valid and normalize if needed.
 
         Normalization strategy:
         - If sum > 0: normalize by dividing by sum (preserves relative magnitudes)
@@ -390,8 +243,9 @@ class Node:
                 if row_sum > 1e-6:
                     # Normalize by sum - preserves relative probabilities
                     fract[i] = fract[i] / row_sum
-                    print(
-                        f"Warning: turning fractions at node {self.node_id} for downstream {i} do not sum to 1. Normalizing."
+                    logger.debug(
+                        "Turning fractions at node %s towards downstream %s sum to %s: normalized",
+                        self.id, i, row_sum,
                     )
                 else:
                     # No information available - use equal probabilities
@@ -400,63 +254,54 @@ class Node:
         self.turning_fractions = fract.flatten()
         return self.turning_fractions
 
-    def calculate_node_turning_fractions(
-        self, time_step: int, od_manager, alpha, beta, omega, temp, std_dev
+    def assign_flows(
+        self,
+        time_step: int,
+        method: Optional[str] = None,
+        *,
+        type: Optional[str] = None,  # deprecated name of method, kept for old callers
     ):
-        """Calculate and store this node's current turning fractions."""
-        if self.source_num > 2:
-            fractions = self.update_turning_fractions(
-                time_step, od_manager, alpha, beta, omega, temp, std_dev
-            )
-            self.turning_fractions = fractions
-            self.check_fractions()
+        """Assign flows through the node for a time step (time_step starts from 1).
 
-    def assign_flows(self, time_step: int, type="classic"):
+        Sending flows of the incoming links are computed first, then receiving flows
+        of the outgoing links: a receiving flow subtracts the reverse link's sending
+        flow, and the reverse links of the outgoing links are incoming links here.
+        Virtual links carry the node's demand (in) and the destination penalty M (out).
+
+        Args:
+            time_step (int): current time step.
+            method (str | None): solver variant for regular nodes, "classic" or
+                "optimal" (see solver.solve). None (the default) means "classic".
+            type (str | None): deprecated name of ``method``; passing it emits a
+                DeprecationWarning.
+
+        Raises:
+            TypeError: If both ``method`` and the deprecated ``type`` are given.
         """
-        Get the sending and receiving flows constraints. time_step starts from 1.
-        """
+        method = solver._method_from_deprecated_type(method, type, "Node.assign_flows")
         s = np.zeros(self.source_num)
         r = np.zeros(self.dest_num)
 
-        # Calculate sending flows
-        for i, l in enumerate(self.incoming_links):
-            if (
-                hasattr(self, "virtual_incoming_link") # TODO: this can be substituted by a type check for VituralLink
-                and l == self.virtual_incoming_link
-            ):
+        for i, link in enumerate(self.incoming_links):
+            if isinstance(link, VirtualLink):
                 s[i] = self.demand[time_step - 1]
             else:
-                s[i] = l.cal_sending_flow(time_step - 1)
+                s[i] = link.calculate_sending_flow(time_step)
 
-        # Calculate receiving flows
-        for j, l in enumerate(self.outgoing_links):
-            if (
-                hasattr(self, "virtual_outgoing_link") # TODO: this can be substituted by a type check for VituralLink
-                and l == self.virtual_outgoing_link
-            ):
+        for j, link in enumerate(self.outgoing_links):
+            if isinstance(link, VirtualLink):
                 r[j] = self.M
             else:
-                reverse_sending_flow = l.reverse_link.sending_flow[time_step - 1].copy()
-                # raise Warning if reverse_sending_flow is negative
-                if reverse_sending_flow < 0:
-                    print(reverse_sending_flow)
-                    raise Warning(
-                        f"Negative reverse sending flow detected at time step {time_step}: {reverse_sending_flow}"
-                    )
+                r[j] = link.calculate_receiving_flow(time_step, with_reverse=True)
 
-                r[j] = l.cal_receiving_flow_with_reverse(
-                    time_step - 1, reverse_sending_flow
-                )
-                l.receiving_flow[time_step - 1] = r[j]
-
-        # raise Warining if s and r has negative values
         if np.any(s < 0) or np.any(r < 0):
+            # TODO: A dedicated exception (e.g. a SimulationError in pednstream/exceptions.py)
+            # would be a better choice than Warning, which is meant for warnings.warn.
             raise Warning(
                 f"Negative flows detected at time step {time_step}: s={s}, r={r}"
             )
 
-        # Delegate flow computation to the standalone solver
-        q = NodeFlowSolver.solve(self, s, r, type=type)
-        if q is not None:
+        q = solver.solve(self, s, r, method=method)
+        if q is not None:  # the optimal solver keeps the previous flows if it fails
             self.q = q
         self.update_links(time_step)

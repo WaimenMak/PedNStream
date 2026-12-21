@@ -30,7 +30,7 @@ The figure below summarizes the workflow we follow in development. We encourage 
 
 ## C. You want to make changes to the code base
 
-PedNstream is been developed for **Python 3.11**, and tested on Windows, Linux, and MacOS. 
+PedNstream is been developed for **Python 3.11-3.14**, and tested on Windows, Linux, and MacOS. 
 
 ### Announce your plan
 

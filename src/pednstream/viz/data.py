@@ -1,4 +1,4 @@
-"""Simulation results as plain arrays: the data contract between simulator and visualizer.
+"""Simulation results as plain arrays: the data contract between the simulator and the plots.
 
 ``RunData`` holds a network layout (sent once) and one array per metric, shaped
 ``(time steps, links)`` in a fixed link order. It is built from a finished (or running)

@@ -191,6 +191,7 @@ def load_config(config_path: str) -> dict:
         "unit_time": config["simulation"]["unit_time"],
         "assign_flows_type": config["simulation"].get("assign_flows_type", "classic"),
         "od_tracking": config["simulation"].get("od_tracking", False),
+        "queue_demand": config["simulation"].get("queue_demand", False),
         "seed": config["simulation"].get("seed", None),
         "path_finder": path_finder_params,
         "default_link": config["default_link"],

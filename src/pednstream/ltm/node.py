@@ -22,6 +22,8 @@ class Node:
         self.virtual_outgoing_link = None
         self.M = 1e6  # for destination node, large constant for receiving flow
         self.demand = None  # for origin node
+        self.queue_demand = False  # keep demand that could not enter for the next step
+        self.waiting_demand = 0.0  # people waiting at the origin (if queue_demand)
         self.mask = None  # for regular node, classic update method
         self.ods_in_turns = {}  # for recording the turns in which od pairs
 
@@ -145,6 +147,8 @@ class Node:
                 and l == self.virtual_incoming_link
             ):
                 s[i] = self.demand[time_step - 1]
+                if self.queue_demand:
+                    s[i] += self.waiting_demand
             else:
                 s[i] = l.cal_sending_flow(time_step - 1)
 
@@ -175,6 +179,11 @@ class Node:
                 f"Negative flows detected at time step {time_step}: s={s}, r={r}"
             )
         self.solve(s, r, type=type)
+        if self.queue_demand and self.virtual_incoming_link is not None:
+            # q is rounded down per turn and limited by the receiving flow: whoever
+            # could not enter in this step waits instead of being dropped
+            i = self.incoming_links.index(self.virtual_incoming_link)
+            self.waiting_demand = max(0.0, s[i] - self.q[i])
         self.update_links(time_step)
 
     def solve(self, s, r, type="classic"):

@@ -158,6 +158,7 @@ class Network:
 
     def _create_origin_destination(self, node: Node):
         """Create virtual links for origin/destination nodes and set demand"""
+        node.queue_demand = bool(self.params.get("queue_demand", False))
         node._create_virtual_link(
             node.node_id, "in", is_incoming=True, params=self.params
         )
